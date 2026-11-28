@@ -1,0 +1,72 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#000000"
+    },
+    {
+      "name": "page_bg",
+      "value": "#000000"
+    },
+    {
+      "name": "card_bg",
+      "value": "#1C1C1E"
+    },
+    {
+      "name": "input_bg",
+      "value": "#2C2C2E"
+    },
+    {
+      "name": "pill_bg",
+      "value": "#2C2C2E"
+    },
+    {
+      "name": "text_primary",
+      "value": "#F5F5F7"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#98989F"
+    },
+    {
+      "name": "text_tertiary",
+      "value": "#6E6E73"
+    },
+    {
+      "name": "divider",
+      "value": "#2C2C2E"
+    },
+    {
+      "name": "accent",
+      "value": "#4A8CFF"
+    },
+    {
+      "name": "accent_soft",
+      "value": "#1A2B4C"
+    },
+    {
+      "name": "success_bg",
+      "value": "#0E2E22"
+    },
+    {
+      "name": "success_text",
+      "value": "#34D399"
+    },
+    {
+      "name": "warn_bg",
+      "value": "#33250B"
+    },
+    {
+      "name": "warn_text",
+      "value": "#FBBF24"
+    },
+    {
+      "name": "danger_bg",
+      "value": "#3B1517"
+    },
+    {
+      "name": "danger_text",
+      "value": "#F87171"
+    }
+  ]
+}

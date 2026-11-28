@@ -1,0 +1,16 @@
+# Local signing configuration (DO NOT COMMIT — contains local certificate paths & passwords)
+/build-profile.json5
+
+# Build outputs & tool caches
+build/
+entry/build/
+.hvigor/
+oh_modules/
+entry/oh_modules/
+.idea/
+local.properties
+*.hap
+*.hsp
+*.app
+*.har
+.cxx/

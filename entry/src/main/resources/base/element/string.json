@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "视频、图文、实况动图与配乐收藏工具"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "拾光影主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "拾光影"
+    }
+  ]
+}

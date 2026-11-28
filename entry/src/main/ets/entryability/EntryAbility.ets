@@ -1,0 +1,171 @@
+/*
+ * Copyright (c) 2026 Huawei Device Co., Ltd.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { window } from '@kit.ArkUI';
+import { fileIo as fs } from '@kit.CoreFileKit';
+
+const DOMAIN = 0x0000;
+
+export default class EntryAbility extends UIAbility {
+  private mainWindow: window.Window | null = null;
+
+  private loadSavedThemeMode(): string {
+    try {
+      const target = `${this.context.filesDir}/app_prefs.json`;
+      if (!fs.accessSync(target)) {
+        return 'system';
+      }
+      const raw = fs.readTextSync(target);
+      const obj = JSON.parse(raw) as Record<string, Object>;
+      const mode = typeof obj['themeMode'] === 'string' ? (obj['themeMode'] as string) : 'system';
+      if (mode === 'light' || mode === 'dark') {
+        return mode;
+      }
+    } catch {
+      // default to system
+    }
+    return 'system';
+  }
+
+  private applyAppColorMode(themeMode: string): void {
+    let target = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+    if (themeMode === 'light') {
+      target = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+    } else if (themeMode === 'dark') {
+      target = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    }
+    try {
+      this.context.getApplicationContext().setColorMode(target);
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  private syncThemeFromColorMode(colorMode: ConfigurationConstant.ColorMode | undefined): void {
+    const isDark = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    AppStorage.setOrCreate('isDarkMode', isDark);
+    if (this.mainWindow) {
+      try {
+        void this.mainWindow.setWindowSystemBarProperties({
+          statusBarColor: '#00000000',
+          statusBarContentColor: isDark ? '#FFFFFF' : '#111827',
+          navigationBarColor: '#00000000',
+          navigationBarContentColor: isDark ? '#FFFFFF' : '#111827',
+        });
+      } catch {
+        // ignore if window already destroyed
+      }
+    }
+  }
+
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    const savedMode = this.loadSavedThemeMode();
+    this.applyAppColorMode(savedMode);
+    this.syncThemeFromColorMode(this.context.config?.colorMode);
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    this.syncThemeFromColorMode(newConfig?.colorMode);
+  }
+
+  onDestroy(): void {
+    this.mainWindow = null;
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
+  }
+
+  private updateAvoidAreas(win: window.Window): void {
+    try {
+      const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      const topPx = sysArea?.topRect?.height ?? 0;
+      const bottomPx = navArea?.bottomRect?.height ?? 0;
+      let topVp = 38;
+      let bottomVp = 24;
+      try {
+        const uiCtx = win.getUIContext();
+        topVp = Math.round(uiCtx.px2vp(topPx));
+        bottomVp = Math.round(uiCtx.px2vp(bottomPx));
+      } catch (_uiErr) {
+        if (topPx > 0) {
+          topVp = Math.round(topPx / 3.25);
+        }
+        if (bottomPx > 0) {
+          bottomVp = Math.round(bottomPx / 3.25);
+        }
+      }
+      AppStorage.setOrCreate('topSafeHeight', topVp);
+      AppStorage.setOrCreate('bottomSafeHeight', bottomVp);
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', 'Failed to update avoid areas. Cause: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    // Main window is created, set main page for this ability
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
+    AppStorage.setOrCreate('topSafeHeight', 38);
+    AppStorage.setOrCreate('bottomSafeHeight', 24);
+    this.syncThemeFromColorMode(this.context.config?.colorMode);
+
+    let mainWindow: window.Window | null = null;
+    try {
+      mainWindow = windowStage.getMainWindowSync();
+      this.mainWindow = mainWindow;
+      void mainWindow.setWindowLayoutFullScreen(true);
+      this.syncThemeFromColorMode(this.context.config?.colorMode);
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', 'Failed to configure main window. Cause: %{public}s', JSON.stringify(err));
+    }
+
+    windowStage.loadContent('pages/Index', (err) => {
+      if (err.code) {
+        hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
+        return;
+      }
+      hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
+      if (mainWindow) {
+        this.updateAvoidAreas(mainWindow);
+        try {
+          mainWindow.on('avoidAreaChange', () => {
+            if (mainWindow) {
+              this.updateAvoidAreas(mainWindow);
+            }
+          });
+        } catch (listenErr) {
+          hilog.error(DOMAIN, 'testTag', 'Failed to subscribe avoidAreaChange. Cause: %{public}s', JSON.stringify(listenErr));
+        }
+      }
+    });
+  }
+
+  onWindowStageDestroy(): void {
+    this.mainWindow = null;
+    // Main window is destroyed, release UI related resources
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
+  }
+
+  onForeground(): void {
+    this.syncThemeFromColorMode(this.context.config?.colorMode);
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
+  }
+
+  onBackground(): void {
+    // Ability has back to background
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+  }
+}
