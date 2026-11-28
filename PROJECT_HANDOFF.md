@@ -9,7 +9,8 @@
 
 | 项目项 | 值 / 说明 |
 | :--- | :--- |
-| **应用名称** | **拾光影**（由「抖音下载器」更名而来） |
+| **应用名称** | **拾光影 / LumisGlint**（由「抖音下载器」更名而来） |
+| **Git 远端** | `origin`：`https://github.com/Mochasu123/LumisGlint-Harmony.git` |
 | **Bundle Name** | `com.mochasu.douyindownloader` |
 | **项目目录** | `C:\Workspace\CodeApply\shiguangying-harmony` |
 | **技术栈** | HarmonyOS NEXT 原生 ArkTS / ArkUI（API `26.0.0`，`UIDesignKit` / `ArkWeb` / `MediaLibraryKit` / `MediaKit` / `ImageKit` / `CoreFileKit` / `NetworkKit`） |
@@ -151,7 +152,6 @@ Start-Sleep -Seconds 3
 ## 五、后续可推进方向
 
 - 在 Mate 80 Pro 上实操验收最新 `17bc204` 提交：点击带省略号/Emoji 标题的视频（如 `阿离脚勾伞下腰失败版...😭`）测试 `SaveButton` 写入相册是否一次成功，并抽测评论区单条楼中楼展开与评论图写入。
-- 若后续有推送远端需求，可在 GitHub 为 `shiguangying-harmony` 新建独立仓库并绑定 `origin`（注意提交前务必确认 `git status` 中不含 `build-profile.json5`）。
 - 可拓展功能：合集/音乐页专属入口优化、离线单文件实况导入相册工具、作品本地排序（按点赞/发布时间/入库时间）。
 
 ---
