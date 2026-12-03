@@ -192,6 +192,7 @@ export struct AuthorProfileSheet {
               Column() {
                 Stack({ alignContent: Alignment.TopEnd }) {
                   Image(w.coverUrl)
+                .autoResize(true)
                     .width('100%')
                     .aspectRatio(0.75)
                     .objectFit(ImageFit.Cover)

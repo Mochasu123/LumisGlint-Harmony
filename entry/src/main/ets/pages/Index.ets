@@ -2,6 +2,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SymbolGlyphModifier, uiMaterial } from '@kit.ArkUI';
 import { HdsTabs, HdsTabsController, hdsMaterial } from '@kit.UIDesignKit';
+import app from '@system.app';
 import {
   AccountStatus,
   AppPreferences,
@@ -25,13 +26,24 @@ import {
   resolveShortUrl,
 } from '../utils/UrlParser';
 import { ParseView } from '../components/ParseView';
-import { CommentsView } from '../components/CommentsView';
+import { CommentImageLightbox, CommentsView } from '../components/CommentsView';
 import { HistoryView } from '../components/HistoryView';
 import { SettingsView } from '../components/SettingsView';
 import { MediaViewerSheet } from '../components/MediaViewerSheet';
 import { AuthorProfileSheet } from '../components/AuthorProfileSheet';
 
 const COOKIE_REVERIFY_INTERVAL_MS = 15 * 24 * 60 * 60 * 1000;
+/** Pixel size of resources/base/media/startIcon.png (the system start window centers it 1:1). */
+const START_ICON_PX = 288;
+/** Re-pasting a work parsed within this window reuses the cached detail instead of refetching. */
+const REPARSE_REUSE_MS = 6 * 60 * 60 * 1000;
+const PARSE_CONCURRENCY = 3;
+
+class ParseOneResult {
+  works: AwemeWork[] = [];
+  reused: number = 0;
+  errorMsg: string = '';
+}
 
 @Entry
 @Component
@@ -49,6 +61,7 @@ struct Index {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('pendingSharedTick') @Watch('onPendingShareChanged') pendingSharedTick: number = 0;
   @State tabMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.ADAPTIVE;
   @State tabMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
 
@@ -62,6 +75,8 @@ struct Index {
   @State viewerWork: AwemeWork | null = null;
   @State viewerBusyGallery: boolean = false;
   @State viewerBusyExportMusic: boolean = false;
+  @State commentBusyGallery: boolean = false;
+  @State gallerySaveTick: number = 0;
 
   @State authorSheetVisible: boolean = false;
   @State authorProfile: AuthorProfile | null = null;
@@ -93,10 +108,33 @@ struct Index {
   @State toastKind: ToastKind = 'info';
   @State captchaOverlayVisible: boolean = false;
   @State commentPreviewImage: CommentImageItem | null = null;
+  @State splashVisible: boolean = true;
+  @State splashExiting: boolean = false;
+  @State bridgeMounted: boolean = false;
+  @State clipboardCheckTick: number = 0;
+  @State backgroundCaching: boolean = false;
   private cacheDir: string = '';
   private toastTimerId: number = -1;
+  private splashIconVp: number = 88;
+  private bgCacheQueue: AwemeWork[] = [];
+  private bgCacheQueuedIds: Set<string> = new Set();
+  private bgCacheRunning: boolean = false;
 
   aboutToAppear(): void {
+    try {
+      // Image memory cache is OFF by default (count 0): every viewer open / swipe back
+      // re-decoded from disk. Keep decoded covers & slides around.
+      app.setImageCacheCount(240);
+      app.setImageRawDataCacheSize(96 * 1024 * 1024);
+      app.setImageFileCacheSize(512 * 1024 * 1024);
+    } catch (_e) {
+      // ignore on unsupported platforms
+    }
+    try {
+      this.splashIconVp = this.getUIContext().px2vp(START_ICON_PX);
+    } catch (_e) {
+      this.splashIconVp = 88;
+    }
     try {
       const materialTypes: Array<hdsMaterial.MaterialType> = hdsMaterial.getSystemMaterialTypes();
       if (materialTypes.indexOf(hdsMaterial.MaterialType.IMMERSIVE) >= 0) {
@@ -119,7 +157,6 @@ struct Index {
     this.cacheDir = ctx.cacheDir;
     this.storage.init(ctx.filesDir);
     this.works = this.storage.loadWorkspaceWorks();
-    this.historyRecords = this.storage.loadHistory();
     this.preferences = this.storage.loadPreferences();
     this.applyThemeMode(this.preferences.themeMode);
     this.savedCookiePreview = this.storage.loadSavedCookies();
@@ -127,6 +164,7 @@ struct Index {
       this.captchaOverlayVisible = visible;
     });
     const cached = this.storage.loadCachedAccountStatus();
+    let needsVerify = false;
     if (this.savedCookiePreview.length === 0) {
       this.accountStatus = new AccountStatus();
     } else if (
@@ -140,8 +178,50 @@ struct Index {
       if (cached !== null) {
         this.accountStatus = cached;
       }
-      void this.refreshAccountStatus(false);
+      needsVerify = true;
     }
+
+    // First frame first: everything below is not needed to paint the gallery.
+    setTimeout(() => {
+      this.startSplashExit();
+    }, 32);
+    setTimeout(() => {
+      // History tab is off-screen at launch; its JSON parse + per-file access() checks
+      // no longer block the first frame.
+      this.historyRecords = this.storage.loadHistory(true);
+      if (needsVerify) {
+        void this.refreshAccountStatus(false);
+      }
+      // Gently backfill permanent local covers so the gallery never relies on expiring CDN links.
+      setTimeout(() => {
+        void this.backfillLocalCovers();
+      }, 900);
+    }, 900);
+  }
+
+  /** Fade + gently scale the in-app splash (identical to the system start window) into the gallery. */
+  private startSplashExit(): void {
+    if (this.splashExiting) {
+      return;
+    }
+    this.getUIContext().animateTo({
+      duration: 420,
+      curve: Curve.FastOutSlowIn,
+      onFinish: () => {
+        this.splashVisible = false;
+        // Mount the hidden ArkWeb bridge only after the reveal animation: creating the
+        // Web engine costs ~150-250ms of UI thread time and would stutter the splash.
+        this.bridgeMounted = true;
+        setTimeout(() => {
+          try {
+            this.tabsController.preloadItems([1, 2, 3]);
+          } catch (_e) {
+          }
+        }, 1200);
+      },
+    }, () => {
+      this.splashExiting = true;
+    });
   }
 
   aboutToDisappear(): void {
@@ -151,9 +231,39 @@ struct Index {
     this.tabsController.unbindScroller(this.settingsScroller);
   }
 
+  onPageShow(): void {
+    // Returning from Douyin after "复制链接": light up the paste button if a URL is waiting.
+    this.clipboardCheckTick += 1;
+    this.consumePendingShare();
+  }
+
+  onPendingShareChanged(): void {
+    this.consumePendingShare();
+  }
+
+  private consumePendingShare(): void {
+    const shared = AppStorage.get<string>('pendingSharedText') || '';
+    if (!shared || !shared.trim()) {
+      return;
+    }
+    AppStorage.setOrCreate('pendingSharedText', '');
+    if (!this.bridgeMounted) {
+      this.bridgeMounted = true;
+    }
+    this.viewerWork = null;
+    this.authorSheetVisible = false;
+    this.tabsController.changeIndex(0);
+    this.currentTabIndex = 0;
+    void this.handleParseLinks(shared, false);
+  }
+
   onBackPress(): boolean {
     if (this.captchaOverlayVisible) {
       this.bridge.cancelActiveCaptcha();
+      return true;
+    }
+    if (this.commentPreviewImage !== null) {
+      this.commentPreviewImage = null;
       return true;
     }
     if (this.viewerWork !== null) {
@@ -162,10 +272,6 @@ struct Index {
     }
     if (this.authorSheetVisible) {
       this.authorSheetVisible = false;
-      return true;
-    }
-    if (this.commentPreviewImage !== null) {
-      this.commentPreviewImage = null;
       return true;
     }
     return false;
@@ -199,6 +305,9 @@ struct Index {
   }
 
   private async refreshAccountStatus(notify: boolean): Promise<void> {
+    if (!this.bridgeMounted) {
+      this.bridgeMounted = true;
+    }
     this.checkingAccount = true;
     try {
       const next = await this.bridge.checkAccountStatus(notify);
@@ -250,7 +359,13 @@ struct Index {
   private upsertWorksFront(newWorks: AwemeWork[]): void {
     const idSet = new Set<string>();
     for (let i = 0; i < newWorks.length; i++) {
-      idSet.add(newWorks[i].awemeId);
+      const nw = newWorks[i];
+      idSet.add(nw.awemeId);
+      if (nw.detailLoaded && nw.assets.length > 0) {
+        nw.assetCount = nw.assets.length;
+        nw.hasMusic = nw.musicUrls.length > 0 || nw.localMusicPath.length > 0;
+        this.storage.saveWorkDetail(nw);
+      }
     }
     const merged: AwemeWork[] = newWorks.slice();
     for (let i = 0; i < this.works.length; i++) {
@@ -260,9 +375,15 @@ struct Index {
     }
     this.works = merged;
     this.storage.saveWorkspaceWorks(this.works);
+    void this.cacheCoversForWorks(newWorks);
   }
 
   private refreshWorkReference(updated: AwemeWork): void {
+    if (updated.detailLoaded && updated.assets.length > 0) {
+      updated.assetCount = updated.assets.length;
+      updated.hasMusic = updated.musicUrls.length > 0 || updated.localMusicPath.length > 0;
+      this.storage.saveWorkDetail(updated);
+    }
     const next: AwemeWork[] = [];
     let foundInWorks = false;
     for (let i = 0; i < this.works.length; i++) {
@@ -282,65 +403,283 @@ struct Index {
     }
   }
 
+  private openViewerForWork(w: AwemeWork): void {
+    const full = this.storage.hydrateWorkDetail(w);
+    this.viewerWork = full;
+    if (!full.downloaded && this.preferences.autoCacheLocal) {
+      // Give the viewer full bandwidth for instant first frame, then cache locally in background.
+      setTimeout(() => {
+        if (!full.downloaded) {
+          this.enqueueBackgroundCache([full], false);
+        }
+      }, 1500);
+    }
+  }
+
+  private async cacheCoversForWorks(targets: AwemeWork[]): Promise<void> {
+    const coversDir = this.storage.getCoversRoot();
+    if (!coversDir || targets.length === 0) {
+      return;
+    }
+    let changed = false;
+    let idx = 0;
+    const worker = async (): Promise<void> => {
+      while (idx < targets.length) {
+        const w = targets[idx];
+        idx += 1;
+        if (!w || !w.awemeId || w.localCoverPath) {
+          continue;
+        }
+        // For gallery works, hydrate briefly so local cover uses clean slide #0 instead of black-barred video.cover
+        if (w.mediaType === 'gallery' && !w.detailLoaded) {
+          this.storage.hydrateWorkDetail(w);
+        }
+        const local = await this.downloader.cacheWorkCoverLocally(w, coversDir);
+        if (local) {
+          changed = true;
+        }
+      }
+    };
+    const pool: Promise<void>[] = [];
+    const n = Math.min(2, targets.length);
+    for (let i = 0; i < n; i++) {
+      pool.push(worker());
+    }
+    await Promise.all(pool);
+    if (changed) {
+      this.works = this.works.slice();
+      this.storage.saveWorkspaceWorks(this.works);
+    }
+  }
+
+  private async backfillLocalCovers(): Promise<void> {
+    const missing: AwemeWork[] = [];
+    for (let i = 0; i < this.works.length; i++) {
+      if (!this.works[i].localCoverPath) {
+        missing.push(this.works[i]);
+      }
+    }
+    if (missing.length > 0) {
+      await this.cacheCoversForWorks(missing);
+    }
+  }
+
+  private countUncachedWorks(): number {
+    let n = 0;
+    for (let i = 0; i < this.works.length; i++) {
+      if (!this.works[i].downloaded) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  /**
+   * Silently caches works to local sandbox in the background so every favorited work in
+   * the gallery lives permanently on-device with zero link expiration.
+   */
+  private enqueueBackgroundCache(targets: AwemeWork[], notifySummary: boolean): void {
+    let added = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const w = targets[i];
+      if (!w || !w.awemeId || w.downloaded || this.bgCacheQueuedIds.has(w.awemeId)) {
+        continue;
+      }
+      this.bgCacheQueuedIds.add(w.awemeId);
+      this.bgCacheQueue.push(w);
+      added += 1;
+    }
+    if (added > 0 && !this.bgCacheRunning) {
+      void this.drainBackgroundCache(notifySummary);
+    }
+  }
+
+  private async drainBackgroundCache(notifySummary: boolean): Promise<void> {
+    if (this.bgCacheRunning) {
+      return;
+    }
+    this.bgCacheRunning = true;
+    this.backgroundCaching = true;
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      while (this.bgCacheQueue.length > 0) {
+        const w = this.bgCacheQueue.shift();
+        if (!w) {
+          continue;
+        }
+        this.bgCacheQueuedIds.delete(w.awemeId);
+        if (w.downloaded) {
+          continue;
+        }
+        const full = this.storage.hydrateWorkDetail(w);
+        let ok = await this.downloader.downloadWorkToSandbox(
+          full,
+          this.storage.getDownloadsRoot(),
+          this.preferences.downloadGalleryMusic
+        );
+        if (!ok) {
+          const refreshed = await this.handleRefreshWork(full);
+          if (refreshed) {
+            ok = await this.downloader.downloadWorkToSandbox(
+              refreshed,
+              this.storage.getDownloadsRoot(),
+              this.preferences.downloadGalleryMusic
+            );
+          }
+        }
+        if (ok) {
+          okCount += 1;
+          if (!full.localCoverPath) {
+            await this.downloader.cacheWorkCoverLocally(full, this.storage.getCoversRoot());
+          }
+          this.refreshWorkReference(full);
+          this.historyRecords = this.storage.upsertHistoryFromWork(full);
+        } else {
+          failCount += 1;
+        }
+      }
+      if (notifySummary && (okCount > 0 || failCount > 0)) {
+        this.showToast(
+          failCount > 0 ? 'warning' : 'success',
+          `离线缓存完成：成功 ${okCount} 项${failCount > 0 ? `，失败 ${failCount} 项` : ''}`
+        );
+      }
+    } finally {
+      this.bgCacheRunning = false;
+      this.backgroundCaching = false;
+    }
+  }
+
+  private handleCacheAllOffline(): void {
+    const targets: AwemeWork[] = [];
+    for (let i = 0; i < this.works.length; i++) {
+      if (!this.works[i].downloaded) {
+        targets.push(this.works[i]);
+      }
+    }
+    if (targets.length === 0) {
+      this.showToast('info', '画廊作品已全部离线缓存');
+      return;
+    }
+    this.showToast('info', `开始后台离线缓存 ${targets.length} 个作品…`);
+    this.enqueueBackgroundCache(targets, true);
+  }
+
+  private findRecentWork(awemeId: string): AwemeWork | null {
+    for (let i = 0; i < this.works.length; i++) {
+      const w = this.works[i];
+      if (w.awemeId === awemeId) {
+        if (w.downloaded || (Date.now() - w.parsedAt) < REPARSE_REUSE_MS) {
+          const full = this.storage.hydrateWorkDetail(w);
+          return full.assets.length > 0 ? full : null;
+        }
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private async parseSingleUrl(rawUrl: string): Promise<ParseOneResult> {
+    const out = new ParseOneResult();
+    try {
+      const resolved = isShortUrl(rawUrl) ? await resolveShortUrl(rawUrl) : rawUrl;
+      const parsed = parseDouyinUrl(rawUrl, resolved);
+      if ((parsed.linkType === 'video' || parsed.linkType === 'gallery') && parsed.awemeId) {
+        const recent = this.findRecentWork(parsed.awemeId);
+        if (recent !== null) {
+          out.works.push(recent);
+          out.reused = 1;
+          return out;
+        }
+        const outcome = await this.bridge.getAwemeDetailDetailed(parsed.awemeId);
+        if (outcome.work) {
+          out.works.push(outcome.work);
+        } else {
+          out.errorMsg = outcome.errorMsg;
+        }
+      } else if (parsed.linkType === 'user' && parsed.secUid) {
+        out.works = await this.bridge.getUserPosts(parsed.secUid, this.preferences.creatorMaxItems);
+        if (out.works.length === 0) {
+          out.errorMsg = '未能获取到该博主作品列表';
+        }
+      } else if (parsed.linkType === 'collection' && parsed.mixId) {
+        out.works = await this.bridge.getMixAwemes(parsed.mixId, this.preferences.creatorMaxItems);
+        if (out.works.length === 0) {
+          out.errorMsg = '未能获取到该合集作品列表';
+        }
+      } else {
+        out.errorMsg = `无法识别作品 ID（${resolved}）`;
+      }
+    } catch (err) {
+      out.errorMsg = String(err);
+    }
+    return out;
+  }
+
   private async handleParseLinks(rawText: string, autoDownload: boolean): Promise<void> {
     const urls = extractUrlsFromText(rawText);
     if (urls.length === 0) {
       this.showToast('warning', '未识别到有效的抖音链接或作品 ID');
       return;
     }
+    if (this.parsing) {
+      return;
+    }
+    if (!this.bridgeMounted) {
+      this.bridgeMounted = true;
+    }
     this.parsing = true;
-    this.parseStatusMsg = `准备解析 ${urls.length} 个链接…`;
+    this.parseStatusMsg = urls.length > 1 ? `正在解析 ${urls.length} 个链接…` : '正在解析…';
     const parsedWorks: AwemeWork[] = [];
     let lastError = '';
+    let reusedCount = 0;
+    let finished = 0;
+    let nextIdx = 0;
 
-    try {
-      for (let i = 0; i < urls.length; i++) {
-        const rawUrl = urls[i];
-        this.parseStatusMsg = `正在解析链接 (${i + 1}/${urls.length})…`;
-        const resolved = isShortUrl(rawUrl) ? await resolveShortUrl(rawUrl) : rawUrl;
-        const parsed = parseDouyinUrl(rawUrl, resolved);
-
-        if ((parsed.linkType === 'video' || parsed.linkType === 'gallery') && parsed.awemeId) {
-          this.parseStatusMsg = `正在获取作品详情 ${parsed.awemeId}…`;
-          const outcome = await this.bridge.getAwemeDetailDetailed(parsed.awemeId);
-          if (outcome.work) {
-            parsedWorks.push(outcome.work);
-          } else {
-            lastError = outcome.errorMsg;
+    // Up to 3 links in flight; each finished work is inserted into the gallery immediately
+    // instead of waiting for the whole batch.
+    const worker = async (): Promise<void> => {
+      while (nextIdx < urls.length) {
+        const myIdx = nextIdx;
+        nextIdx += 1;
+        const res = await this.parseSingleUrl(urls[myIdx]);
+        finished += 1;
+        if (res.works.length > 0) {
+          for (let j = 0; j < res.works.length; j++) {
+            parsedWorks.push(res.works[j]);
           }
-        } else if (parsed.linkType === 'user' && parsed.secUid) {
-          const list = await this.bridge.getUserPosts(
-            parsed.secUid,
-            this.preferences.creatorMaxItems
-          );
-          for (let j = 0; j < list.length; j++) {
-            parsedWorks.push(list[j]);
-          }
-          if (list.length === 0) {
-            lastError = '未能获取到该博主作品列表';
-          }
-        } else if (parsed.linkType === 'collection' && parsed.mixId) {
-          const list = await this.bridge.getMixAwemes(
-            parsed.mixId,
-            this.preferences.creatorMaxItems
-          );
-          for (let j = 0; j < list.length; j++) {
-            parsedWorks.push(list[j]);
-          }
-          if (list.length === 0) {
-            lastError = '未能获取到该合集作品列表';
-          }
-        } else {
-          lastError = `无法识别作品 ID（${resolved}）`;
+          reusedCount += res.reused;
+          this.upsertWorksFront(res.works);
+        } else if (res.errorMsg) {
+          lastError = res.errorMsg;
+        }
+        if (urls.length > 1) {
+          this.parseStatusMsg = `已完成 ${finished}/${urls.length}…`;
         }
       }
+    };
+
+    try {
+      const pool: Promise<void>[] = [];
+      const n = Math.min(PARSE_CONCURRENCY, urls.length);
+      for (let i = 0; i < n; i++) {
+        pool.push(worker());
+      }
+      await Promise.all(pool);
 
       if (parsedWorks.length > 0) {
-        this.upsertWorksFront(parsedWorks);
         this.parseSuccessTick += 1;
-        this.showToast('success', `解析成功，共 ${parsedWorks.length} 个作品`);
+        const reuseNote = reusedCount > 0 && reusedCount === parsedWorks.length ? '（已在画廊中，已置顶）' : '';
+        this.showToast('success', `解析成功，共 ${parsedWorks.length} 个作品${reuseNote}`);
+        if (this.preferences.autoOpenAfterSingleParse && urls.length === 1 && parsedWorks.length === 1) {
+          this.openViewerForWork(parsedWorks[0]);
+        }
         if (autoDownload) {
           await this.handleBatchDownload(parsedWorks);
+        } else if (this.preferences.autoCacheLocal) {
+          // Local-first gallery: silently cache parsed media to device storage so links never expire.
+          this.enqueueBackgroundCache(parsedWorks, false);
         }
       } else {
         this.showToast('error', `解析失败：${lastError || '请检查 Cookie 是否有效'}`);
@@ -353,20 +692,90 @@ struct Index {
     }
   }
 
+  /**
+   * Re-fetches fresh CDN URLs for an existing gallery work (Douyin video links expire after ~2h)
+   * while preserving downloaded files and saved-to-gallery marks.
+   */
+  private async handleRefreshWork(work: AwemeWork): Promise<AwemeWork | null> {
+    if (!work || !work.awemeId) {
+      return null;
+    }
+    this.storage.hydrateWorkDetail(work);
+    if (!this.bridgeMounted) {
+      this.bridgeMounted = true;
+    }
+    try {
+      const outcome = await this.bridge.getAwemeDetailDetailed(work.awemeId);
+      const fresh = outcome.work;
+      if (!fresh) {
+        return null;
+      }
+      if (fresh.coverUrl) {
+        work.coverUrl = fresh.coverUrl;
+      }
+      if (fresh.musicUrls.length > 0) {
+        work.musicUrls = fresh.musicUrls.slice();
+      }
+      if (fresh.resolution) {
+        work.resolution = fresh.resolution;
+      }
+      if (fresh.durationMs > 0) {
+        work.durationMs = fresh.durationMs;
+      }
+      work.parsedAt = Date.now();
+      for (let i = 0; i < fresh.assets.length; i++) {
+        if (i < work.assets.length) {
+          if (fresh.assets[i].videoUrls.length > 0) {
+            work.assets[i].videoUrls = fresh.assets[i].videoUrls.slice();
+          }
+          if (fresh.assets[i].imageUrls.length > 0) {
+            work.assets[i].imageUrls = fresh.assets[i].imageUrls.slice();
+          }
+          if (fresh.assets[i].thumbUrl) {
+            work.assets[i].thumbUrl = fresh.assets[i].thumbUrl;
+          }
+          if (fresh.assets[i].width > 0) {
+            work.assets[i].width = fresh.assets[i].width;
+          }
+          if (fresh.assets[i].height > 0) {
+            work.assets[i].height = fresh.assets[i].height;
+          }
+        } else {
+          work.assets.push(fresh.assets[i]);
+        }
+      }
+      this.refreshWorkReference(work);
+      return work;
+    } catch {
+      return null;
+    }
+  }
+
   private async handleDownloadWork(work: AwemeWork): Promise<boolean> {
+    this.storage.hydrateWorkDetail(work);
     this.downloadingId = work.awemeId;
     try {
-      const ok = await this.downloader.downloadWorkToSandbox(
+      let ok = await this.downloader.downloadWorkToSandbox(
         work,
         this.storage.getDownloadsRoot(),
         this.preferences.downloadGalleryMusic
       );
+      if (!ok) {
+        const refreshed = await this.handleRefreshWork(work);
+        if (refreshed) {
+          ok = await this.downloader.downloadWorkToSandbox(
+            refreshed,
+            this.storage.getDownloadsRoot(),
+            this.preferences.downloadGalleryMusic
+          );
+        }
+      }
       if (ok) {
         this.refreshWorkReference(work);
         this.historyRecords = this.storage.upsertHistoryFromWork(work);
         this.showToast('success', `已缓存：${work.title}`);
       } else {
-        this.showToast('error', '下载失败（资源地址可能已过期，请重新解析）');
+        this.showToast('error', '下载失败（请检查网络或 Cookie 是否有效）');
       }
       return ok;
     } finally {
@@ -394,6 +803,7 @@ struct Index {
   }
 
   private async handleEnsureSlideCached(work: AwemeWork, slideIdx: number): Promise<boolean> {
+    this.storage.hydrateWorkDetail(work);
     const ok = await this.downloader.downloadSingleAssetToSandbox(
       work,
       slideIdx,
@@ -450,21 +860,36 @@ struct Index {
     work: AwemeWork,
     indices: number[]
   ): Promise<void> {
+    this.storage.hydrateWorkDetail(work);
     this.viewerBusyGallery = true;
     try {
-      const res = await this.downloader.saveSelectedWorkAssetsToSystemGallery(
+      let res = await this.downloader.saveSelectedWorkAssetsToSystemGallery(
         context,
         work,
         indices,
         this.storage.getDownloadsRoot()
       );
+      if (res.saved === 0 && res.failed > 0) {
+        // Retry once after refreshing expired CDN URLs (e.g. saving a video parsed days ago)
+        const refreshed = await this.handleRefreshWork(work);
+        if (refreshed) {
+          res = await this.downloader.saveSelectedWorkAssetsToSystemGallery(
+            context,
+            refreshed,
+            indices,
+            this.storage.getDownloadsRoot()
+          );
+        }
+      }
       if (res.saved > 0) {
         work.downloaded = true;
         this.refreshWorkReference(work);
         this.historyRecords = this.storage.upsertHistoryFromWork(work);
+        this.gallerySaveTick += 1;
+        const videoNote = res.savedAsVideo > 0 ? '（超10秒实况已按完整视频保存）' : '';
         this.showToast(
           'success',
-          `已存入相册 ${res.saved} 项${res.failed > 0 ? `，失败 ${res.failed} 项` : ''}`
+          `已存入相册 ${res.saved} 项${res.failed > 0 ? `，失败 ${res.failed} 项` : ''}${videoNote}`
         );
       } else {
         this.showToast('error', `存入相册失败：${res.errorMsg || '请检查权限'}`);
@@ -713,25 +1138,33 @@ struct Index {
     context: common.UIAbilityContext,
     keys: string[]
   ): Promise<void> {
-    const selected = await this.handleDownloadCommentImages(keys);
-    if (selected.length === 0) {
-      return;
-    }
-    const res = await this.downloader.saveCommentImagesToSystemGallery(context, selected);
-    if (res.saved > 0) {
-      this.showToast(
-        'success',
-        `已存入相册 ${res.saved} 项${res.failed > 0 ? `，失败 ${res.failed} 项` : ''}`
-      );
-    } else {
-      this.showToast('error', `保存相册失败：${res.errorMsg || '请检查权限'}`);
+    this.commentBusyGallery = true;
+    try {
+      const selected = await this.handleDownloadCommentImages(keys);
+      if (selected.length === 0) {
+        return;
+      }
+      const res = await this.downloader.saveCommentImagesToSystemGallery(context, selected);
+      if (res.saved > 0) {
+        this.commentImages = this.commentImages.slice();
+        this.gallerySaveTick += 1;
+        const videoNote = res.savedAsVideo > 0 ? '（超10秒实况已按完整视频保存）' : '';
+        this.showToast(
+          'success',
+          `已存入相册 ${res.saved} 项${res.failed > 0 ? `，失败 ${res.failed} 项` : ''}${videoNote}`
+        );
+      } else {
+        this.showToast('error', `保存相册失败：${res.errorMsg || '请检查权限'}`);
+      }
+    } finally {
+      this.commentBusyGallery = false;
     }
   }
 
   private workFromHistoryRecord(record: DownloadHistoryRecord): AwemeWork {
     for (let i = 0; i < this.works.length; i++) {
       if (this.works[i].awemeId === record.awemeId) {
-        return this.works[i];
+        return this.storage.hydrateWorkDetail(this.works[i]);
       }
     }
     const w = new AwemeWork();
@@ -822,6 +1255,33 @@ struct Index {
     );
   }
 
+  /** Forget every remembered "已存入相册" mark (works + history). Files in the gallery are untouched. */
+  private handleClearSavedMarks(): void {
+    let cleared = 0;
+    const next: AwemeWork[] = [];
+    for (let i = 0; i < this.works.length; i++) {
+      const w = this.works[i];
+      if (w.savedToGallery || w.savedAssetIndices.length > 0) {
+        cleared += 1;
+      }
+      w.savedToGallery = false;
+      w.savedAssetIndices = [];
+      for (let j = 0; j < w.assets.length; j++) {
+        w.assets[j].savedToGallery = false;
+      }
+      next.push(w);
+    }
+    this.works = next;
+    this.storage.saveWorkspaceWorks(next);
+    this.historyRecords = this.storage.clearHistorySavedMarks();
+    for (let i = 0; i < this.commentImages.length; i++) {
+      this.commentImages[i].savedToGallery = false;
+    }
+    this.commentImages = this.commentImages.slice();
+    this.gallerySaveTick += 1;
+    this.showToast('success', cleared > 0 ? `已清除 ${cleared} 个作品的入库标记` : '已清除入库标记');
+  }
+
   private toastBg(): string {
     if (this.toastKind === 'success') {
       return '#065F46';
@@ -856,7 +1316,9 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // Persistent ArkWeb JS Signature & Captcha Bridge (promoted visibly only on captcha)
+      // Persistent ArkWeb JS Signature & Captcha Bridge (promoted visibly only on captcha).
+      // Mounted right after the splash reveal so Web engine init never blocks the first frame.
+      if (this.bridgeMounted) {
       Column() {
         if (this.captchaOverlayVisible) {
           Row({ space: 10 }) {
@@ -899,6 +1361,7 @@ struct Index {
           .fileAccess(false)
           .allowDrop(null)
           .mixedMode(MixedMode.All)
+          .mediaPlayGestureAccess(true)
           .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
             try {
               const reqUrl = event && event.data ? event.data.getRequestUrl() : '';
@@ -911,14 +1374,47 @@ struct Index {
             }
             return false;
           })
+          .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null => {
+            // Stop the hidden /jingxuan feed from downloading background video streams (saves bandwidth, CPU & battery)
+            if (this.captchaOverlayVisible) {
+              return null;
+            }
+            try {
+              const reqUrl = event && event.request ? event.request.getRequestUrl().toLowerCase() : '';
+              if (
+                reqUrl.indexOf('douyinvod.com') >= 0 ||
+                reqUrl.indexOf('bytevcloud.com') >= 0 ||
+                reqUrl.indexOf('.mp4') >= 0 ||
+                reqUrl.indexOf('.m4s') >= 0 ||
+                reqUrl.indexOf('.flv') >= 0
+              ) {
+                const blocked = new WebResourceResponse();
+                blocked.setResponseData('');
+                blocked.setResponseEncoding('utf-8');
+                blocked.setResponseMimeType('text/plain');
+                blocked.setResponseCode(204);
+                blocked.setReasonMessage('Blocked');
+                blocked.setResponseIsReady(true);
+                return blocked;
+              }
+            } catch {
+              // ignore
+            }
+            return null;
+          })
           .javaScriptProxy({
             object: this.bridge.jsProxyTarget,
             name: '__dyNativeBridge',
-            methodList: ['onFetchStage', 'onFetchReady', 'onCaptchaState'],
+            methodList: ['onFetchStage', 'onFetchReady', 'onCaptchaState', 'onFetchChunk'],
             controller: this.bridge.webController,
           })
           .onControllerAttached(() => {
             this.bridge.onControllerAttached(this.storage.loadSavedCookies());
+          })
+          .onPageBegin((event: OnPageBeginEvent) => {
+            if (event && event.url) {
+              this.bridge.onPageStarted(event.url);
+            }
           })
           .onPageEnd((event: OnPageEndEvent) => {
             if (event && event.url) {
@@ -942,23 +1438,26 @@ struct Index {
       .zIndex(this.captchaOverlayVisible ? 95 : 0)
       .enabled(this.captchaOverlayVisible)
       .hitTestBehavior(this.captchaOverlayVisible ? HitTestMode.Default : HitTestMode.None)
+      }
 
       // Main 4-Tab Workspace with official HarmonyOS 沉浸光感 floating bar
       HdsTabs({ controller: this.tabsController }) {
         TabContent() {
           ParseView({
-            works: this.works,
+            works: $works,
             parsing: this.parsing,
             statusMessage: this.parseStatusMsg,
             downloadingId: this.downloadingId,
             accountStatus: this.accountStatus,
             parseSuccessTick: this.parseSuccessTick,
+            autoParseOnPaste: this.preferences.autoParseOnPaste,
+            clipboardCheckTick: this.clipboardCheckTick,
             gridScroller: this.parseGridScroller,
             onParseLinks: (raw: string, autoDl: boolean) => {
               void this.handleParseLinks(raw, autoDl);
             },
             onOpenViewer: (w: AwemeWork) => {
-              this.viewerWork = w;
+              this.openViewerForWork(w);
             },
             onDownloadWork: (w: AwemeWork) => {
               void this.handleDownloadWork(w);
@@ -972,6 +1471,7 @@ struct Index {
             onRemoveWork: (id: string) => {
               this.works = this.works.filter((item: AwemeWork) => item.awemeId !== id);
               this.storage.saveWorkspaceWorks(this.works);
+              this.storage.deleteWorkArtifacts(id);
             },
             onBatchDownload: (list: AwemeWork[]) => {
               void this.handleBatchDownload(list);
@@ -990,9 +1490,9 @@ struct Index {
           })
         }
         .tabBar(this.buildBottomTabStyle(
-          '解析',
-          $r('sys.symbol.arrow_down_circle_gap'),
-          $r('sys.symbol.arrow_down_circle_gap_fill')
+          '画廊',
+          $r('sys.symbol.picture'),
+          $r('sys.symbol.picture_fill')
         ))
 
         TabContent() {
@@ -1004,6 +1504,8 @@ struct Index {
             loading: this.commentsLoading,
             loadingReplyCid: this.loadingReplyCid,
             warningMsg: this.commentsWarning,
+            busySavingImages: this.commentBusyGallery,
+            savedUpdateTick: this.gallerySaveTick,
             previewImage: $commentPreviewImage,
             listScroller: this.commentsListScroller,
             onTargetChange: (val: string) => {
@@ -1034,7 +1536,7 @@ struct Index {
             records: this.historyRecords,
             listScroller: this.historyListScroller,
             onRefresh: () => {
-              this.historyRecords = this.storage.loadHistory();
+              this.historyRecords = this.storage.loadHistory(true);
               this.showToast('info', '历史记录已刷新');
             },
             onOpenViewer: (rec: DownloadHistoryRecord) => {
@@ -1060,6 +1562,8 @@ struct Index {
             preferences: this.preferences,
             checkingAccount: this.checkingAccount,
             savedCookiePreview: this.savedCookiePreview,
+            uncachedWorkCount: this.countUncachedWorks(),
+            backgroundCaching: this.backgroundCaching,
             scrollScroller: this.settingsScroller,
             onApplyCookieString: (raw: string) => {
               void this.handleApplyCookies(raw);
@@ -1087,6 +1591,12 @@ struct Index {
               this.storage.saveWorkspaceWorks([]);
               this.showToast('success', '已清空解析工作台缓存');
             },
+            onClearSavedMarks: () => {
+              this.handleClearSavedMarks();
+            },
+            onCacheAllOffline: () => {
+              this.handleCacheAllOffline();
+            },
             onShowToast: (kind: ToastKind, msg: string) => {
               this.showToast(kind, msg);
             },
@@ -1100,6 +1610,7 @@ struct Index {
       }
       .width('100%')
       .height('100%')
+      .scale({ x: this.splashExiting ? 1 : 0.965, y: this.splashExiting ? 1 : 0.965 })
       .vertical(false)
       .barPosition(BarPosition.End)
       .barOverlap(true)
@@ -1118,12 +1629,6 @@ struct Index {
         },
       })
       .zIndex(1)
-      .onAttach(() => {
-        try {
-          this.tabsController.preloadItems([0, 1, 2, 3]);
-        } catch (_e) {
-        }
-      })
       .onSelected((idx: number) => {
         this.currentTabIndex = idx;
       })
@@ -1147,7 +1652,7 @@ struct Index {
               this.authorSheetVisible = false;
             },
             onOpenWork: (w: AwemeWork) => {
-              this.viewerWork = w;
+              this.openViewerForWork(w);
             },
             onAddWorksToWorkspace: (list: AwemeWork[]) => {
               this.upsertWorksFront(list);
@@ -1178,6 +1683,9 @@ struct Index {
             busySavingGallery: this.viewerBusyGallery,
             busyExportingMusic: this.viewerBusyExportMusic,
             cacheDir: this.cacheDir,
+            savedUpdateTick: this.gallerySaveTick,
+            viewerTheme: this.preferences.viewerTheme,
+            liveAutoLoop: this.preferences.liveAutoLoop,
             onClose: () => {
               this.viewerWork = null;
             },
@@ -1194,6 +1702,9 @@ struct Index {
             onEnsureMusicCached: async (w: AwemeWork): Promise<string> => {
               return await this.handleEnsureMusicCached(w);
             },
+            onRefreshWork: async (w: AwemeWork): Promise<AwemeWork | null> => {
+              return await this.handleRefreshWork(w);
+            },
             onExportMusic: (ctx: common.UIAbilityContext, w: AwemeWork) => {
               void this.handleExportWorkMusic(ctx, w);
             },
@@ -1208,6 +1719,32 @@ struct Index {
         .width('100%')
         .height('100%')
         .zIndex(50)
+        .transition(
+          TransitionEffect.OPACITY
+            .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
+            .animation({ duration: 220, curve: Curve.FastOutSlowIn })
+        )
+      }
+
+      // Full-Screen Swipeable Comment Image Lightbox (above floating HdsTabs)
+      if (this.commentPreviewImage !== null) {
+        Column() {
+          CommentImageLightbox({
+            images: this.commentImages,
+            initialImage: this.commentPreviewImage,
+            busySaving: this.commentBusyGallery,
+            savedUpdateTick: this.gallerySaveTick,
+            onClose: () => {
+              this.commentPreviewImage = null;
+            },
+            onSaveImage: (ctx: common.UIAbilityContext, key: string) => {
+              void this.handleSaveCommentImagesToGallery(ctx, [key]);
+            },
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .zIndex(55)
       }
 
       // Top Semantic Toast Banner
@@ -1243,6 +1780,38 @@ struct Index {
         .onClick(() => {
           this.toastText = '';
         })
+      }
+
+      // In-app splash: pixel-identical to the system start window (same icon, same centered
+      // position, same background), so the hand-off is seamless; then a soft light ring
+      // ripples out while the icon lifts and fades to reveal the gallery underneath.
+      if (this.splashVisible) {
+        Stack() {
+          Circle()
+            .width(this.splashIconVp)
+            .height(this.splashIconVp)
+            .fill(Color.Transparent)
+            .stroke($r('app.color.accent'))
+            .strokeWidth(2)
+            .opacity(this.splashExiting ? 0 : 0.55)
+            .scale({ x: this.splashExiting ? 2.4 : 1, y: this.splashExiting ? 2.4 : 1 })
+
+          Image($r('app.media.startIcon'))
+            .width(this.splashIconVp)
+            .height(this.splashIconVp)
+            .objectFit(ImageFit.Contain)
+            .draggable(false)
+            .syncLoad(true)
+            .scale({ x: this.splashExiting ? 1.18 : 1, y: this.splashExiting ? 1.18 : 1 })
+            .opacity(this.splashExiting ? 0 : 1)
+        }
+        .width('100%')
+        .height('100%')
+        .alignContent(Alignment.Center)
+        .backgroundColor($r('app.color.start_window_background'))
+        .opacity(this.splashExiting ? 0 : 1)
+        .hitTestBehavior(this.splashExiting ? HitTestMode.None : HitTestMode.Default)
+        .zIndex(300)
       }
     }
     .width('100%')

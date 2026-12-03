@@ -9,6 +9,8 @@ const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'DouyinUrl';
+/** v.douyin.com short link -> resolved canonical URL (re-pasting the same share text is instant). */
+const SHORT_URL_CACHE: Map<string, string> = new Map();
 
 export function extractUrlsFromText(rawText: string): string[] {
   const seen = new Set<string>();
@@ -106,6 +108,22 @@ function readLocationHeader(headersObj: Object | undefined): string {
 }
 
 export async function resolveShortUrl(rawUrl: string): Promise<string> {
+  const cacheKey = normalizeShortUrl(rawUrl);
+  const cached = SHORT_URL_CACHE.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  const resolved = await resolveShortUrlUncached(rawUrl);
+  if (hasResolvableId(resolved)) {
+    if (SHORT_URL_CACHE.size > 300) {
+      SHORT_URL_CACHE.clear();
+    }
+    SHORT_URL_CACHE.set(cacheKey, resolved);
+  }
+  return resolved;
+}
+
+async function resolveShortUrlUncached(rawUrl: string): Promise<string> {
   let current = normalizeShortUrl(rawUrl);
   hilog.info(LOG_DOMAIN, LOG_TAG, 'resolveShortUrl start=%{public}s', current);
 

@@ -23,6 +23,9 @@ import {
 import { extractAwemeWork, extractCommentItem, extractCommentsAndImages } from '../utils/MediaExtractor';
 
 const DOUYIN_HOME = 'https://www.douyin.com/';
+// douyin.com/ JS-redirects to /jingxuan ~4s after load (a second full navigation that resets the
+// signing SDK). Booting straight into /jingxuan removes that extra round trip.
+const DOUYIN_BOOT_URL = 'https://www.douyin.com/jingxuan';
 const DESKTOP_CHROME_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36';
 const ESSENTIAL_COOKIE_KEYS: string[] = ['sessionid', 'sid_tt', 'uid_tt', 'odin_tt'];
@@ -60,6 +63,10 @@ export class NativeJsProxyTarget {
   onCaptchaState(reqId: string, active: boolean): void {
     DouyinWebBridge.getInstance().handleJsCaptchaState(reqId, active);
   }
+
+  onFetchChunk(reqId: string, chunk: string): void {
+    DouyinWebBridge.getInstance().handleJsFetchChunk(reqId, chunk);
+  }
 }
 
 export class DouyinWebBridge {
@@ -70,10 +77,12 @@ export class DouyinWebBridge {
   private pageReady: boolean = false;
   private readyWaiters: Array<() => void> = [];
   private pendingCalls: Map<string, PendingBridgeCall> = new Map();
+  private pushedChunks: Map<string, string[]> = new Map();
   private reqSeq: number = 0;
   private loadGeneration: number = 0;
   private requestedHomeGen: number = -1;
   private sdkPollSeq: number = 0;
+  private sdkPollActive: boolean = false;
   private lastLoadedUrl: string = '';
   private savedCookieMap: Map<string, string> = new Map();
   private captchaListener: ((visible: boolean) => void) | null = null;
@@ -168,6 +177,7 @@ export class DouyinWebBridge {
   onControllerAttached(savedCookies: string): void {
     this.loadGeneration += 1;
     this.sdkPollSeq += 1;
+    this.sdkPollActive = false;
     this.pageReady = false;
     const gen = this.loadGeneration;
     try {
@@ -184,42 +194,95 @@ export class DouyinWebBridge {
       if (this.loadGeneration === gen && this.requestedHomeGen !== gen) {
         this.requestedHomeGen = gen;
         try {
-          this.webController.loadUrl(DOUYIN_HOME);
+          this.webController.loadUrl(DOUYIN_BOOT_URL);
         } catch (err) {
           hilog.warn(LOG_DOMAIN, LOG_TAG, 'initial loadUrl failed: %{public}s', String(err));
         }
       }
-    }, 450);
+    }, 120);
   }
 
-  private async waitForWebSdkReady(gen: number, pollSeq: number, maxWaitMs: number = 6000): Promise<void> {
+  private async waitForWebSdkReady(gen: number, pollSeq: number, maxWaitMs: number = 8000): Promise<void> {
     const started = Date.now();
+    this.sdkPollActive = true;
+    try {
+      await this.pollWebSdk(gen, pollSeq, maxWaitMs, started);
+    } finally {
+      if (pollSeq === this.sdkPollSeq) {
+        this.sdkPollActive = false;
+      }
+    }
+  }
+
+  private async pollWebSdk(gen: number, pollSeq: number, maxWaitMs: number, started: number): Promise<void> {
     while (Date.now() - started < maxWaitMs) {
       if (gen !== this.loadGeneration || pollSeq !== this.sdkPollSeq) {
         return;
       }
       try {
+        // Only the signing SDK + device cookies are needed for fetch(); waiting for
+        // readyState === 'complete' meant waiting for the whole video feed to load (~5s).
         const res = await this.webController.runJavaScript(
-          '(function(){var s=Boolean(window.bdms||window.byted_acrawler);var c=document.cookie||"";var u=c.indexOf("UIFID")>=0||c.indexOf("s_v_web_id")>=0;return document.readyState==="complete"&&s&&u;})()'
+          '(function(){var s=Boolean(window.bdms||window.byted_acrawler);var c=document.cookie||"";var u=c.indexOf("UIFID")>=0||c.indexOf("s_v_web_id")>=0;return document.readyState!=="loading"&&s&&u;})()'
         );
-        if (res === 'true' && (Date.now() - started) >= 1200) {
+        if (res === 'true') {
           hilog.info(LOG_DOMAIN, LOG_TAG, 'web SDK ready in %{public}dms', Date.now() - started);
           break;
         }
       } catch {
         // controller might still be settling
       }
-      await this.sleepMs(300);
+      await this.sleepMs(150);
     }
     if (gen !== this.loadGeneration || pollSeq !== this.sdkPollSeq) {
       return;
     }
     this.pageReady = true;
+    this.installMediaGuard();
     const waiters = this.readyWaiters.slice();
     this.readyWaiters = [];
     for (let i = 0; i < waiters.length; i++) {
       waiters[i]();
     }
+  }
+
+  /**
+   * The hidden desktop page is douyin's video feed: left alone it autoplays videos in the
+   * background forever (network + decoder + GPU), which competes with our own UI. Mute and
+   * pause every media element periodically; the signing SDK does not need them.
+   */
+  private installMediaGuard(): void {
+    try {
+      void this.webController.runJavaScript(
+        '(function(){try{if(window.__dyMediaGuard){return;}window.__dyMediaGuard=1;' +
+          'var k=function(){var v=document.querySelectorAll("video,audio");for(var i=0;i<v.length;i++){' +
+          'try{v[i].muted=true;v[i].autoplay=false;v[i].preload="none";if(!v[i].paused){v[i].pause();}}catch(e){}}};' +
+          'k();setInterval(k,1200);}catch(e){}})()'
+      );
+    } catch {
+      // ignore
+    }
+    try {
+      this.webController.pauseAllMedia();
+    } catch {
+      // ignore (API not available / no media)
+    }
+  }
+
+  /**
+   * Start probing for the signing SDK as soon as a douyin.com navigation begins: the SDK and
+   * device cookies are usually in place long before onPageEnd (which waits for the whole feed,
+   * ~3s on device), so parsing can start earlier.
+   */
+  onPageStarted(url: string): void {
+    if (!url || url.indexOf('douyin.com') < 0) {
+      return;
+    }
+    this.lastLoadedUrl = url;
+    this.sdkPollSeq += 1;
+    this.pageReady = false;
+    this.failPendingForNavigation();
+    void this.waitForWebSdkReady(this.loadGeneration, this.sdkPollSeq, 15000);
   }
 
   onPageFinished(url: string): void {
@@ -229,15 +292,20 @@ export class DouyinWebBridge {
       this.requestedHomeGen = this.loadGeneration;
       try {
         this.webController.setCustomUserAgent(DESKTOP_CHROME_UA);
-        this.webController.loadUrl(DOUYIN_HOME);
+        this.webController.loadUrl(DOUYIN_BOOT_URL);
       } catch (err) {
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'deferred loadUrl failed: %{public}s', String(err));
       }
       return;
     }
     if (url.indexOf('douyin.com') >= 0) {
+      if (this.pageReady || this.sdkPollActive) {
+        // Already polling/ready since onPageBegin for this navigation.
+        return;
+      }
       this.sdkPollSeq += 1;
       this.pageReady = false;
+      this.failPendingForNavigation();
       const gen = this.loadGeneration;
       const pollSeq = this.sdkPollSeq;
       void this.waitForWebSdkReady(gen, pollSeq);
@@ -251,12 +319,55 @@ export class DouyinWebBridge {
     this.loadGeneration += 1;
     this.requestedHomeGen = this.loadGeneration;
     this.sdkPollSeq += 1;
+    this.sdkPollActive = false;
     this.pageReady = false;
+    this.failPendingForNavigation();
     try {
       this.webController.setCustomUserAgent(DESKTOP_CHROME_UA);
-      this.webController.loadUrl(DOUYIN_HOME);
+      this.webController.loadUrl(DOUYIN_BOOT_URL);
     } catch {
       // web controller may not yet be attached
+    }
+  }
+
+  /**
+   * A main-frame navigation destroys the JS context, so in-flight page fetches will never
+   * call back. Fail them fast (fetchJsonDetailed retries once after the SDK is ready again)
+   * instead of letting each one sit until its 14s timeout.
+   */
+  private failPendingForNavigation(): void {
+    if (this.pendingCalls.size === 0) {
+      return;
+    }
+    const ids: string[] = [];
+    this.pendingCalls.forEach((_v: PendingBridgeCall, k: string) => {
+      if (k !== this.activeCaptchaReqId) {
+        ids.push(k);
+      }
+    });
+    for (let i = 0; i < ids.length; i++) {
+      const pending = this.pendingCalls.get(ids[i]);
+      if (!pending) {
+        continue;
+      }
+      clearTimeout(pending.timerId);
+      this.pendingCalls.delete(ids[i]);
+      this.pushedChunks.delete(ids[i]);
+      const res = new BridgeFetchResult();
+      res.errorMsg = 'PAGE_NAVIGATED';
+      pending.resolve(res);
+    }
+  }
+
+  handleJsFetchChunk(reqId: string, chunk: string): void {
+    if (!this.pendingCalls.has(reqId)) {
+      return;
+    }
+    const list = this.pushedChunks.get(reqId);
+    if (list) {
+      list.push(chunk);
+    } else {
+      this.pushedChunks.set(reqId, [chunk]);
     }
   }
 
@@ -312,11 +423,33 @@ export class DouyinWebBridge {
     result.errorMsg = errorMsg;
 
     if (errorMsg.length > 0 || totalLen <= 0) {
+      this.pushedChunks.delete(reqId);
       resolve(result);
       return;
     }
 
     const reqIdLiteral = JSON.stringify(reqId);
+    // Fast path: the page already pushed the body through __dyNativeBridge.onFetchChunk
+    // (one bridge call per 64KB instead of one runJavaScript round trip per 16KB).
+    const pushed = this.pushedChunks.get(reqId);
+    this.pushedChunks.delete(reqId);
+    if (pushed && pushed.length > 0) {
+      const joined = pushed.join('');
+      if (joined.length === totalLen) {
+        result.text = joined;
+        try {
+          void this.webController.runJavaScript(
+            `(function(){if(window.__dyFetchStore){delete window.__dyFetchStore[${reqIdLiteral}];}})()`
+          );
+        } catch {
+          // ignore cleanup errors
+        }
+        resolve(result);
+        return;
+      }
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'pushed body len mismatch %{public}d/%{public}d, pulling', joined.length, totalLen);
+    }
+
     const chunks: string[] = [];
     try {
       let offset = 0;
@@ -456,6 +589,7 @@ export class DouyinWebBridge {
       const timerId = setTimeout(() => {
         if (this.pendingCalls.has(reqId)) {
           this.pendingCalls.delete(reqId);
+          this.pushedChunks.delete(reqId);
           if (this.activeCaptchaReqId === reqId) {
             this.activeCaptchaReqId = '';
             this.notifyCaptchaVisible(false);
@@ -509,7 +643,9 @@ export class DouyinWebBridge {
         `abTimer=setTimeout(function(){stage('abort_js');ctrl.abort('TIMEOUT');},req.abortMs);` +
         `stage('start');` +
         `fetch(req.url,{method:'GET',credentials:'include',headers:{'Accept':'application/json, text/plain, */*'},signal:ctrl.signal})` +
-        `.then(function(resp){stage('resp:'+resp.status);return resp.text().then(function(txt){stage('text:'+txt.length);if(!window.__dyFetchStore){window.__dyFetchStore={};}window.__dyFetchStore[req.id]=txt;done(resp.status,txt.length,'');});})` +
+        `.then(function(resp){stage('resp:'+resp.status);return resp.text().then(function(txt){stage('text:'+txt.length);if(!window.__dyFetchStore){window.__dyFetchStore={};}window.__dyFetchStore[req.id]=txt;` +
+        `try{if(br&&br.onFetchChunk){for(var o=0;o<txt.length;o+=65536){br.onFetchChunk(req.id,txt.slice(o,o+65536));}}}catch(e){}` +
+        `done(resp.status,txt.length,'');});})` +
         `.catch(function(err){var m=String(err&&err.message?err.message:err);stage('err:'+m+' iframes='+ifrList());done(0,0,m);});` +
         `}catch(e){var em=String(e&&e.message?e.message:e);stage('catch:'+em+' iframes='+ifrList());done(0,0,em);}` +
         `})();`;
@@ -546,6 +682,10 @@ export class DouyinWebBridge {
       await this.ensurePageReady(12000);
     }
     let res = await this.executeBridgeFetch(relUrl, 14000, allowCaptcha);
+    if (res.errorMsg === 'PAGE_NAVIGATED') {
+      await this.ensurePageReady(12000);
+      res = await this.executeBridgeFetch(relUrl, 14000, allowCaptcha);
+    }
     if (res.errorMsg.indexOf('抖音页面容器尚未就绪') >= 0) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'bridge not ready on %{public}s, refreshing and retrying', path);
       this.refreshBridge();
@@ -892,7 +1032,7 @@ export class DouyinWebBridge {
 
     for (let i = 0; i < aids.length; i++) {
       if (i > 0) {
-        await this.sleepMs(1200);
+        await this.sleepMs(350);
       }
       const resp = await this.fetchJsonDetailed('/aweme/v1/web/aweme/detail/', {
         'aweme_id': awemeId,

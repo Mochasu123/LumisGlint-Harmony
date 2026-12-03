@@ -396,6 +396,7 @@ export struct HistoryView {
                   }
 
                   Image(r.coverUrl)
+                .autoResize(true)
                     .width(72)
                     .height(94)
                     .objectFit(ImageFit.Cover)

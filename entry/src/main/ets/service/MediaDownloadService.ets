@@ -16,13 +16,19 @@ import {
   isHuaweiLivePhotoBuffer,
   isValidMp4Buffer,
   mergeHuaweiLivePhoto,
+  readMp4DurationInfo,
   readMp4DurationMsFromBuffer,
   splitHuaweiLivePhoto,
+  trimMp4DurationBuffer,
 } from '../utils/LivePhotoPacker';
 
 const DOWNLOAD_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const IMAGE_EXT_CANDIDATES: string[] = ['jpg', 'png', 'gif', 'webp'];
+const MOVING_PHOTO_MAX_MS = 10000;
+const MOVING_PHOTO_SAFE_TRIM_MS = 9900;
+const MOVING_PHOTO_TRIM_TOLERANCE_MS = 10500;
+const MOVING_PHOTO_AUDIO_OVERAGE_MAX_MS = 11500;
 
 class PreparedImage {
   data: ArrayBuffer = new ArrayBuffer(0);
@@ -92,10 +98,33 @@ export class MediaDownloadService {
       bytes[3] === 0x46 &&
       bytes[8] === 0x57 &&
       bytes[9] === 0x45 &&
-      bytes[10] === 0x50 &&
+      bytes[10] === 0x42 &&
       bytes[11] === 0x50
     ) {
       return 'webp';
+    }
+    if (
+      bytes.length >= 12 &&
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70
+    ) {
+      const brand =
+        String.fromCharCode(bytes[8]) +
+        String.fromCharCode(bytes[9]) +
+        String.fromCharCode(bytes[10]) +
+        String.fromCharCode(bytes[11]);
+      if (
+        brand === 'heic' ||
+        brand === 'heix' ||
+        brand === 'hevc' ||
+        brand === 'mif1' ||
+        brand === 'msf1' ||
+        brand === 'avif'
+      ) {
+        return 'heic';
+      }
     }
     return 'jpg';
   }
@@ -134,36 +163,61 @@ export class MediaDownloadService {
     }
   }
 
-  private async transcodeToJpeg(buf: ArrayBuffer): Promise<ArrayBuffer | null> {
+  private async transcodeToJpeg(
+    buf: ArrayBuffer,
+    forceFirstFrame: boolean = false
+  ): Promise<ArrayBuffer | null> {
     let src: image.ImageSource | null = null;
     let pixelMap: image.PixelMap | null = null;
     let packer: image.ImagePacker | null = null;
     try {
       src = image.createImageSource(buf);
       if (!src) {
+        hilog.warn(0x0000, 'DouyinMedia', 'transcodeToJpeg: createImageSource returned null');
         return null;
       }
-      let frameCount = 1;
-      try {
-        frameCount = await src.getFrameCount();
-      } catch {
-        frameCount = 1;
+      if (!forceFirstFrame) {
+        let frameCount = 1;
+        try {
+          frameCount = await src.getFrameCount();
+        } catch {
+          frameCount = 1;
+        }
+        if (frameCount > 1) {
+          return null;
+        }
       }
-      if (frameCount > 1) {
-        return null;
-      }
-      pixelMap = await src.createPixelMap();
+      const decodeOpts: image.DecodingOptions = {
+        index: 0,
+        desiredDynamicRange: image.DecodingDynamicRange.SDR,
+      };
+      pixelMap = await src.createPixelMap(decodeOpts);
       if (!pixelMap) {
+        hilog.warn(0x0000, 'DouyinMedia', 'transcodeToJpeg: createPixelMap returned null');
         return null;
       }
       packer = image.createImagePacker();
-      const opts: image.PackingOption = { format: 'image/jpeg', quality: 96 };
+      const opts: image.PackingOption = {
+        format: 'image/jpeg',
+        quality: 95,
+        bufferSize: 25 * 1024 * 1024,
+        desiredDynamicRange: image.PackingDynamicRange.SDR,
+      };
       const outBuf = await packer.packToData(pixelMap, opts);
       if (outBuf && outBuf.byteLength > 0 && this.detectImageExtFromBytes(outBuf) === 'jpg') {
+        hilog.info(
+          0x0000,
+          'DouyinMedia',
+          'transcodeToJpeg succeeded: %{public}d -> %{public}d bytes',
+          buf.byteLength,
+          outBuf.byteLength
+        );
         return outBuf;
       }
+      hilog.warn(0x0000, 'DouyinMedia', 'transcodeToJpeg output invalid');
       return null;
-    } catch {
+    } catch (err) {
+      hilog.warn(0x0000, 'DouyinMedia', 'transcodeToJpeg failed: %{public}s', String(err));
       return null;
     } finally {
       if (pixelMap) {
@@ -192,12 +246,13 @@ export class MediaDownloadService {
 
   private async prepareImageBytes(
     buf: ArrayBuffer,
-    convertStaticWebpToJpeg: boolean
+    convertStaticWebpToJpeg: boolean,
+    forceFirstFrame: boolean = false
   ): Promise<PreparedImage> {
     const result = new PreparedImage();
     const ext = this.detectImageExtFromBytes(buf);
-    if (ext === 'webp' && convertStaticWebpToJpeg) {
-      const converted = await this.transcodeToJpeg(buf);
+    if ((ext === 'webp' || ext === 'heic') && convertStaticWebpToJpeg) {
+      const converted = await this.transcodeToJpeg(buf, forceFirstFrame);
       if (converted) {
         result.data = converted;
         result.ext = 'jpg';
@@ -256,14 +311,15 @@ export class MediaDownloadService {
     }
   }
 
-  extractLiveSlideForViewer(
+  async extractLiveSlideForViewer(
     mergedFilePath: string,
     localVideoPath: string,
     cacheDir: string,
     tag: string
-  ): [string, string] {
+  ): Promise<[string, string]> {
     const safeTag = sanitizeFileName(tag, 48);
     if (localVideoPath && mergedFilePath) {
+      await this.ensureFileConvertedIfLegacyWebp(mergedFilePath);
       return [mergedFilePath, localVideoPath];
     }
     const imgCache = `${cacheDir}/mv_${safeTag}.jpg`;
@@ -273,7 +329,8 @@ export class MediaDownloadService {
         fs.accessSync(imgCache) &&
         fs.accessSync(vidCache) &&
         fs.statSync(imgCache).size > 0 &&
-        fs.statSync(vidCache).size > 32
+        fs.statSync(vidCache).size > 32 &&
+        this.detectImageExtFromFile(imgCache) === 'jpg'
       ) {
         return [imgCache, vidCache];
       }
@@ -290,7 +347,17 @@ export class MediaDownloadService {
       return ['', ''];
     }
     try {
-      this.writeBufferToFile(split.imageData, imgCache);
+      const origExt = this.detectImageExtFromBytes(split.imageData);
+      const prepared = await this.prepareImageBytes(split.imageData, true, true);
+      if (origExt !== 'jpg' && prepared.ext === 'jpg') {
+        try {
+          const repaired = mergeHuaweiLivePhoto(prepared.data, split.videoData);
+          this.writeBufferToFile(repaired, mergedFilePath);
+        } catch {
+          // ignore sandbox repair failure
+        }
+      }
+      this.writeBufferToFile(prepared.data, imgCache);
       this.writeBufferToFile(split.videoData, vidCache);
       return [imgCache, vidCache];
     } catch {
@@ -300,19 +367,19 @@ export class MediaDownloadService {
 
   private async ensureFileConvertedIfLegacyWebp(filePath: string): Promise<string> {
     const ext = this.detectImageExtFromFile(filePath);
-    if (ext !== 'webp') {
+    if (ext !== 'webp' && ext !== 'heic') {
       return ext;
     }
     const rawBuf = this.readFileBytes(filePath);
     if (!rawBuf) {
-      return 'webp';
+      return ext;
     }
-    const converted = await this.transcodeToJpeg(rawBuf);
+    const converted = await this.transcodeToJpeg(rawBuf, false);
     if (converted) {
       this.writeBufferToFile(converted, filePath);
       return 'jpg';
     }
-    return 'webp';
+    return ext;
   }
 
   private async downloadSingleFileLivePhoto(
@@ -332,6 +399,14 @@ export class MediaDownloadService {
               const existingBytes = this.readFileBytes(candidate);
               const split = existingBytes ? splitHuaweiLivePhoto(existingBytes) : null;
               if (split && split.imageData.byteLength > 0 && isValidMp4Buffer(split.videoData)) {
+                const stillExt = this.detectImageExtFromBytes(split.imageData);
+                if (stillExt === 'webp' || stillExt === 'heic') {
+                  const fixed = await this.prepareImageBytes(split.imageData, true, true);
+                  if (fixed.ext === 'jpg') {
+                    const repaired = mergeHuaweiLivePhoto(fixed.data, split.videoData);
+                    this.writeBufferToFile(repaired, candidate);
+                  }
+                }
                 return candidate;
               }
               hilog.warn(0x0000, 'DouyinMedia', 'Corrupted cached live photo, re-downloading: %{public}s', candidate);
@@ -354,7 +429,7 @@ export class MediaDownloadService {
     if (!rawImg) {
       return '';
     }
-    const prepared = await this.prepareImageBytes(rawImg, true);
+    const prepared = await this.prepareImageBytes(rawImg, true, true);
     const vidBuf = videoUrls.length > 0 ? await this.fetchFirstAvailableBuffer(videoUrls, true) : null;
     if (vidBuf && prepared.ext === 'jpg' && isValidMp4Buffer(vidBuf)) {
       const merged = mergeHuaweiLivePhoto(prepared.data, vidBuf);
@@ -445,6 +520,66 @@ export class MediaDownloadService {
     }
     this.writeBufferToFile(buf, destPath);
     return true;
+  }
+
+  /**
+   * Ensures a permanent local JPEG cover exists at `covers/<awemeId>.jpg` so the gallery grid
+   * renders 100% locally and never breaks when Douyin CDN URLs expire.
+   */
+  async cacheWorkCoverLocally(work: AwemeWork, coversDir: string): Promise<string> {
+    if (!work || !work.awemeId || !coversDir) {
+      return '';
+    }
+    this.ensureDir(coversDir);
+    const safeId = sanitizeFileName(work.awemeId, 40);
+    const targetPath = `${coversDir}/${safeId}.jpg`;
+    try {
+      if (fs.accessSync(targetPath) && fs.statSync(targetPath).size > 0) {
+        work.localCoverPath = targetPath;
+        return targetPath;
+      }
+    } catch {
+      // fetch cover
+    }
+
+    const candidates: string[] = [];
+    if (work.mediaType === 'gallery' && work.assets.length > 0) {
+      const first = work.assets[0];
+      if (first.localImagePath) {
+        try {
+          if (fs.accessSync(first.localImagePath) && fs.statSync(first.localImagePath).size > 0) {
+            const raw = this.readFileBytes(first.localImagePath);
+            if (raw) {
+              const split = splitHuaweiLivePhoto(raw);
+              const imgBytes = split && split.imageData.byteLength > 0 ? split.imageData : raw;
+              const prepared = await this.prepareImageBytes(imgBytes, true, true);
+              this.writeBufferToFile(prepared.data, targetPath);
+              work.localCoverPath = targetPath;
+              return targetPath;
+            }
+          }
+        } catch {
+          // fall back to URL
+        }
+      }
+      for (let i = 0; i < first.imageUrls.length; i++) {
+        candidates.push(first.imageUrls[i]);
+      }
+    }
+    if (work.coverUrl) {
+      candidates.push(work.coverUrl);
+    }
+    if (candidates.length === 0) {
+      return '';
+    }
+    const rawBuf = await this.fetchFirstAvailableBuffer(candidates);
+    if (!rawBuf) {
+      return '';
+    }
+    const prepared = await this.prepareImageBytes(rawBuf, true, true);
+    this.writeBufferToFile(prepared.data, targetPath);
+    work.localCoverPath = targetPath;
+    return targetPath;
   }
 
   private async downloadImageToFile(
@@ -648,9 +783,22 @@ export class MediaDownloadService {
   }
 
   private isDisplayNameError(err: BusinessError): boolean {
-    const code = Number(err.code);
     const msg = String(err.message || '');
-    return code === 401 || msg.indexOf('displayName') >= 0 || msg.indexOf('title') >= 0;
+    if (msg.indexOf('displayName') >= 0 || msg.indexOf('title') >= 0) {
+      return true;
+    }
+    return Number(err.code) === 401 &&
+      msg.indexOf('moving photo') < 0 &&
+      msg.indexOf('video resource') < 0 &&
+      msg.indexOf('duration') < 0;
+  }
+
+  private isMovingPhotoDurationError(err: Error | Object): boolean {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    return (
+      msg.indexOf('moving photo') >= 0 &&
+      (msg.indexOf('duration') >= 0 || msg.indexOf('video resource') >= 0 || msg.indexOf('10s') >= 0)
+    );
   }
 
   private async submitGalleryAsset(
@@ -733,12 +881,13 @@ export class MediaDownloadService {
     localImagePath: string,
     localVideoPath: string,
     isLivePhoto: boolean
-  ): Promise<void> {
+  ): Promise<'moving_photo' | 'video' | 'image'> {
     if (isLivePhoto) {
       let imgToExport = '';
       let vidToExport = '';
       let tmpImgPath = '';
       let tmpVidPath = '';
+      let tmpTrimVidPath = '';
 
       try {
         if (localVideoPath && fs.accessSync(localImagePath) && fs.accessSync(localVideoPath)) {
@@ -755,7 +904,16 @@ export class MediaDownloadService {
             const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
             tmpImgPath = `${context.cacheDir}/live_export_${stamp}.jpg`;
             tmpVidPath = `${context.cacheDir}/live_export_${stamp}.mp4`;
-            const preparedStill = await this.prepareImageBytes(split.imageData, true);
+            const origStillExt = this.detectImageExtFromBytes(split.imageData);
+            const preparedStill = await this.prepareImageBytes(split.imageData, true, true);
+            if (origStillExt !== 'jpg' && preparedStill.ext === 'jpg') {
+              try {
+                const repaired = mergeHuaweiLivePhoto(preparedStill.data, split.videoData);
+                this.writeBufferToFile(repaired, localImagePath);
+              } catch {
+                // ignore sandbox self-heal error
+              }
+            }
             this.writeBufferToFile(preparedStill.data, tmpImgPath);
             this.writeBufferToFile(split.videoData, tmpVidPath);
             imgToExport = tmpImgPath;
@@ -765,27 +923,133 @@ export class MediaDownloadService {
 
         if (imgToExport && vidToExport) {
           const vidBytes = this.readFileBytes(vidToExport);
-          const durMs = vidBytes ? readMp4DurationMsFromBuffer(vidBytes) : 0;
-          await this.submitGalleryAsset(
-            phHelper,
-            context,
-            photoAccessHelper.PhotoType.IMAGE,
-            'jpg',
-            title,
-            photoAccessHelper.PhotoSubtype.MOVING_PHOTO,
-            imgToExport,
-            vidToExport
-          );
-          hilog.info(
+          const durInfo = vidBytes ? readMp4DurationInfo(vidBytes) : null;
+          const videoFitsLimit =
+            durInfo !== null &&
+            durInfo.videoMs > 0 &&
+            durInfo.videoMs <= MOVING_PHOTO_MAX_MS &&
+            durInfo.maxMs <= MOVING_PHOTO_AUDIO_OVERAGE_MAX_MS;
+          const withinTrimTolerance =
+            durInfo !== null &&
+            (durInfo.maxMs <= MOVING_PHOTO_TRIM_TOLERANCE_MS || videoFitsLimit);
+
+          if (durInfo !== null && durInfo.maxMs > MOVING_PHOTO_MAX_MS && !withinTrimTolerance) {
+            hilog.info(
+              0x0000,
+              'DouyinMedia',
+              'Live photo video dur=%{public}dms (video=%{public}dms) exceeds 10s limit, saving full clip as VIDEO',
+              durInfo.maxMs,
+              durInfo.videoMs
+            );
+            await this.saveSingleVideoToGallery(phHelper, context, title, vidToExport);
+            return 'video';
+          }
+
+          let activeVidPath = vidToExport;
+          let trimmedOnce = false;
+          if (vidBytes && durInfo !== null && durInfo.maxMs > MOVING_PHOTO_MAX_MS) {
+            const trimmedBuf = trimMp4DurationBuffer(vidBytes, MOVING_PHOTO_MAX_MS);
+            if (trimmedBuf !== null) {
+              const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+              tmpTrimVidPath = `${context.cacheDir}/live_trim_${stamp}.mp4`;
+              this.writeBufferToFile(trimmedBuf, tmpTrimVidPath);
+              activeVidPath = tmpTrimVidPath;
+              trimmedOnce = true;
+              const trimmedInfo = readMp4DurationInfo(trimmedBuf);
+              hilog.info(
+                0x0000,
+                'DouyinMedia',
+                'Trimmed live photo video from %{public}dms (vid=%{public}dms, aud=%{public}dms) to %{public}dms',
+                durInfo.maxMs,
+                durInfo.videoMs,
+                durInfo.audioMs,
+                trimmedInfo.maxMs
+              );
+            }
+          }
+
+          try {
+            await this.submitGalleryAsset(
+              phHelper,
+              context,
+              photoAccessHelper.PhotoType.IMAGE,
+              'jpg',
+              title,
+              photoAccessHelper.PhotoSubtype.MOVING_PHOTO,
+              imgToExport,
+              activeVidPath
+            );
+            hilog.info(
+              0x0000,
+              'DouyinMedia',
+              'Saved MOVING_PHOTO via fileUri dur=%{public}dms trimmed=%{public}s size=%{public}d',
+              durInfo ? durInfo.maxMs : 0,
+              trimmedOnce ? 'true' : 'false',
+              vidBytes ? vidBytes.byteLength : 0
+            );
+            return 'moving_photo';
+          } catch (submitErr) {
+            if (!this.isMovingPhotoDurationError(submitErr as Object)) {
+              throw submitErr instanceof Error ? submitErr : new Error(String(submitErr));
+            }
+            if (vidBytes && (durInfo === null || durInfo.maxMs === 0 || withinTrimTolerance)) {
+              const strictTrimmed = trimMp4DurationBuffer(vidBytes, MOVING_PHOTO_SAFE_TRIM_MS);
+              if (strictTrimmed !== null) {
+                if (!tmpTrimVidPath) {
+                  const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+                  tmpTrimVidPath = `${context.cacheDir}/live_trim_${stamp}.mp4`;
+                }
+                this.writeBufferToFile(strictTrimmed, tmpTrimVidPath);
+                hilog.warn(
+                  0x0000,
+                  'DouyinMedia',
+                  'MOVING_PHOTO duration rejected by system, retrying with %{public}dms trim',
+                  MOVING_PHOTO_SAFE_TRIM_MS
+                );
+                try {
+                  await this.submitGalleryAsset(
+                    phHelper,
+                    context,
+                    photoAccessHelper.PhotoType.IMAGE,
+                    'jpg',
+                    title,
+                    photoAccessHelper.PhotoSubtype.MOVING_PHOTO,
+                    imgToExport,
+                    tmpTrimVidPath
+                  );
+                  return 'moving_photo';
+                } catch (retryErr) {
+                  if (!this.isMovingPhotoDurationError(retryErr as Object)) {
+                    throw retryErr instanceof Error ? retryErr : new Error(String(retryErr));
+                  }
+                }
+              }
+            }
+            if (durInfo !== null && durInfo.maxMs > 0) {
+              hilog.warn(
+                0x0000,
+                'DouyinMedia',
+                'MOVING_PHOTO rejected by duration check (%{public}dms), falling back to VIDEO',
+                durInfo.maxMs
+              );
+              await this.saveSingleVideoToGallery(phHelper, context, title, vidToExport);
+              return 'video';
+            }
+            hilog.warn(
+              0x0000,
+              'DouyinMedia',
+              'MOVING_PHOTO has invalid 0ms video duration, falling back to still image: %{public}s',
+              localImagePath
+            );
+          }
+        } else {
+          hilog.warn(
             0x0000,
             'DouyinMedia',
-            'Saved MOVING_PHOTO via fileUri dur=%{public}dms size=%{public}d',
-            durMs,
-            vidBytes ? vidBytes.byteLength : 0
+            'LivePhoto split/mp4 validation failed, falling back to still image: %{public}s',
+            localImagePath
           );
-          return;
         }
-        hilog.warn(0x0000, 'DouyinMedia', 'LivePhoto split/mp4 validation failed, falling back to still image: %{public}s', localImagePath);
       } finally {
         if (tmpImgPath) {
           try {
@@ -801,20 +1065,55 @@ export class MediaDownloadService {
             // ignore
           }
         }
+        if (tmpTrimVidPath) {
+          try {
+            fs.unlinkSync(tmpTrimVidPath);
+          } catch {
+            // ignore
+          }
+        }
       }
     }
 
     const realExt = await this.ensureFileConvertedIfLegacyWebp(localImagePath);
-    await this.submitGalleryAsset(
-      phHelper,
-      context,
-      photoAccessHelper.PhotoType.IMAGE,
-      realExt,
-      title,
-      null,
-      localImagePath,
-      ''
-    );
+    let submitImgPath = localImagePath;
+    let tmpStillPath = '';
+    try {
+      if (realExt === 'jpg' && !localImagePath.toLowerCase().endsWith('.jpg') && !localImagePath.toLowerCase().endsWith('.jpeg')) {
+        const bytes = this.readFileBytes(localImagePath);
+        if (bytes) {
+          tmpStillPath = `${context.cacheDir}/still_export_${Date.now()}_${Math.floor(Math.random() * 10000)}.jpg`;
+          this.writeBufferToFile(bytes, tmpStillPath);
+          submitImgPath = tmpStillPath;
+        }
+      }
+      await this.submitGalleryAsset(
+        phHelper,
+        context,
+        photoAccessHelper.PhotoType.IMAGE,
+        realExt,
+        title,
+        null,
+        submitImgPath,
+        ''
+      );
+      hilog.info(
+        0x0000,
+        'DouyinMedia',
+        'Saved still IMAGE ext=%{public}s magic=%{public}s',
+        realExt,
+        this.detectImageExtFromFile(submitImgPath)
+      );
+      return 'image';
+    } finally {
+      if (tmpStillPath) {
+        try {
+          fs.unlinkSync(tmpStillPath);
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   async saveSelectedWorkAssetsToSystemGallery(
@@ -823,7 +1122,7 @@ export class MediaDownloadService {
     indices: number[],
     downloadsRoot: string
   ): Promise<GallerySaveSummary> {
-    const summary: GallerySaveSummary = { saved: 0, failed: 0, errorMsg: '' };
+    const summary: GallerySaveSummary = { saved: 0, failed: 0, savedAsVideo: 0, errorMsg: '' };
     if (indices.length === 0) {
       return summary;
     }
@@ -861,7 +1160,7 @@ export class MediaDownloadService {
           }
           summary.saved += 1;
         } else if (asset.localImagePath) {
-          await this.saveSingleImageToGallery(
+          const savedKind = await this.saveSingleImageToGallery(
             phHelper,
             context,
             title,
@@ -869,6 +1168,9 @@ export class MediaDownloadService {
             asset.localVideoPath,
             asset.kind === 'live_photo'
           );
+          if (savedKind === 'video') {
+            summary.savedAsVideo += 1;
+          }
           asset.savedToGallery = true;
           if (work.savedAssetIndices.indexOf(idx) < 0) {
             work.savedAssetIndices.push(idx);
@@ -909,7 +1211,7 @@ export class MediaDownloadService {
     context: common.UIAbilityContext,
     items: CommentImageItem[]
   ): Promise<GallerySaveSummary> {
-    const summary: GallerySaveSummary = { saved: 0, failed: 0, errorMsg: '' };
+    const summary: GallerySaveSummary = { saved: 0, failed: 0, savedAsVideo: 0, errorMsg: '' };
     const phHelper = photoAccessHelper.getPhotoAccessHelper(context);
 
     for (let i = 0; i < items.length; i++) {
@@ -919,7 +1221,7 @@ export class MediaDownloadService {
       }
       const title = sanitizeGalleryTitle(`dy_comment_${item.key}`, `dy_comment_${i + 1}`, 32);
       try {
-        await this.saveSingleImageToGallery(
+        const savedKind = await this.saveSingleImageToGallery(
           phHelper,
           context,
           title,
@@ -927,6 +1229,9 @@ export class MediaDownloadService {
           item.localVideoPath,
           item.isLive
         );
+        if (savedKind === 'video') {
+          summary.savedAsVideo += 1;
+        }
         item.savedToGallery = true;
         summary.saved += 1;
       } catch (err) {

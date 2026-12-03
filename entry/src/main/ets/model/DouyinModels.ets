@@ -7,7 +7,9 @@ export type LinkType =
   | 'short'
   | 'unknown';
 
-export type WorkFilterType = 'all' | 'video' | 'gallery' | 'live_photo';
+export type WorkFilterType = 'all' | 'video' | 'gallery' | 'live_photo' | 'unsaved';
+
+export type WorkSortMode = 'parsed' | 'likes' | 'publish';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -47,6 +49,7 @@ export class AwemeWork {
   authorSecUid: string = '';
   authorAvatarUrl: string = '';
   coverUrl: string = '';
+  localCoverPath: string = '';
   shareUrl: string = '';
   createTime: number = 0;
   publishTime: string = '';
@@ -60,6 +63,9 @@ export class AwemeWork {
   musicTitle: string = '';
   musicUrls: string[] = [];
   localMusicPath: string = '';
+  hasMusic: boolean = false;
+  assetCount: number = 0;
+  detailLoaded: boolean = true;
   assets: MediaAssetItem[] = [];
   sourceType: string = '单个作品';
   sandboxDir: string = '';
@@ -191,16 +197,29 @@ export class AccountStatus {
   errorMsg: string = '';
 }
 
+export type ViewerTheme = 'auto' | 'dark' | 'light';
+
 export class AppPreferences {
   downloadGalleryMusic: boolean = true;
   includeCommentReplies: boolean = false;
   creatorMaxItems: number = 30;
   autoDownloadAfterParse: boolean = false;
   themeMode: ThemeMode = 'system';
+  /** Paste button immediately starts parsing when the clipboard holds a link. */
+  autoParseOnPaste: boolean = true;
+  /** Media viewer canvas: follow app appearance, always black, or iOS-style white. */
+  viewerTheme: ViewerTheme = 'auto';
+  /** Live photos loop automatically (muted) instead of requiring a long press. */
+  liveAutoLoop: boolean = true;
+  /** Automatically open the viewer when a single link finishes parsing. */
+  autoOpenAfterSingleParse: boolean = false;
+  /** Automatically cache parsed works to local sandbox so links never expire. */
+  autoCacheLocal: boolean = true;
 }
 
 export interface GallerySaveSummary {
   saved: number;
   failed: number;
+  savedAsVideo: number;
   errorMsg: string;
 }

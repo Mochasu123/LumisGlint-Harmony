@@ -17,6 +17,8 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { systemShare } from '@kit.ShareKit';
+import { StorageService } from '../service/StorageService';
 
 const DOMAIN = 0x0000;
 
@@ -72,11 +74,61 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private publishSharedText(text: string): void {
+    const clean = text.trim();
+    if (!clean) {
+      return;
+    }
+    const prevTick = AppStorage.get<number>('pendingSharedTick') ?? 0;
+    AppStorage.setOrCreate('pendingSharedText', clean);
+    AppStorage.setOrCreate('pendingSharedTick', prevTick + 1);
+    hilog.info(DOMAIN, 'testTag', 'Received shared text len=%{public}d', clean.length);
+  }
+
+  private handleIncomingShareWant(want: Want | undefined): void {
+    if (!want || want.action !== 'ohos.want.action.sendData') {
+      return;
+    }
+    try {
+      systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
+        const parts: string[] = [];
+        const records = data.getRecords();
+        for (let i = 0; i < records.length; i++) {
+          const rec = records[i];
+          if (rec.content && rec.content.trim()) {
+            parts.push(rec.content.trim());
+          }
+          if (rec.uri && (rec.uri.startsWith('http://') || rec.uri.startsWith('https://'))) {
+            parts.push(rec.uri.trim());
+          }
+        }
+        if (parts.length > 0) {
+          this.publishSharedText(parts.join('\n'));
+        }
+      }).catch((err: Object) => {
+        hilog.warn(DOMAIN, 'testTag', 'getSharedData failed: %{public}s', String(err));
+        if (want.uri && (want.uri.startsWith('http://') || want.uri.startsWith('https://'))) {
+          this.publishSharedText(want.uri);
+        }
+      });
+    } catch {
+      if (want.uri && (want.uri.startsWith('http://') || want.uri.startsWith('https://'))) {
+        this.publishSharedText(want.uri);
+      }
+    }
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     const savedMode = this.loadSavedThemeMode();
     this.applyAppColorMode(savedMode);
     this.syncThemeFromColorMode(this.context.config?.colorMode);
+    this.handleIncomingShareWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.handleIncomingShareWant(want);
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onNewWant');
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -165,7 +217,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
-    // Ability has back to background
+    // Persist debounced workspace/history snapshots before the process may be frozen.
+    StorageService.getInstance().flushPending();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }
 }

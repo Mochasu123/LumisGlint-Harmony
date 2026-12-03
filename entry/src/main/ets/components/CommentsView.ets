@@ -15,15 +15,19 @@ export struct CommentsView {
   @Prop loading: boolean = false;
   @Prop loadingReplyCid: string = '';
   @Prop warningMsg: string = '';
+  @Prop busySavingImages: boolean = false;
+  @Prop @Watch('onSavedTickChanged') savedUpdateTick: number = 0;
 
   @State inputTarget: string = '';
-  @State activeSubTab: 'list' | 'gallery' = 'list';
+  @State subTabIndex: number = 0;
   @State selectedKeys: string[] = [];
   @State onlyWithImages: boolean = false;
   @Link previewImage: CommentImageItem | null;
-  @State savingImages: boolean = false;
+  @State resaveBatchUnlocked: boolean = false;
 
   listScroller: Scroller = new Scroller();
+  private galleryGridScroller: Scroller = new Scroller();
+  private subTabSwiperController: SwiperController = new SwiperController();
 
   onTargetChange: (val: string) => void = (_v: string) => {};
   onLoadComments: (target: string) => void = (_t: string) => {};
@@ -38,6 +42,35 @@ export struct CommentsView {
     if (this.targetAwemeId && !this.inputTarget) {
       this.inputTarget = this.targetAwemeId;
     }
+  }
+
+  onSavedTickChanged(): void {
+    this.resaveBatchUnlocked = false;
+  }
+
+  private openImagePreview(img: CommentImageItem): void {
+    this.previewImage = img;
+  }
+
+  private allSelectedImagesSaved(): boolean {
+    const _tick = this.savedUpdateTick;
+    if (_tick < 0 || this.selectedKeys.length === 0) {
+      return false;
+    }
+    for (let i = 0; i < this.selectedKeys.length; i++) {
+      const key = this.selectedKeys[i];
+      let saved = false;
+      for (let j = 0; j < this.images.length; j++) {
+        if (this.images[j].key === key) {
+          saved = this.images[j].savedToGallery;
+          break;
+        }
+      }
+      if (!saved) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private effectiveInput(): string {
@@ -87,6 +120,7 @@ export struct CommentsView {
       next.push(key);
     }
     this.selectedKeys = next;
+    this.resaveBatchUnlocked = false;
   }
 
   private selectedIdsHas(a: string, b: string): boolean {
@@ -103,6 +137,7 @@ export struct CommentsView {
       }
       this.selectedKeys = all;
     }
+    this.resaveBatchUnlocked = false;
   }
 
   build() {
@@ -186,24 +221,26 @@ export struct CommentsView {
               .layoutWeight(1)
               .height(32)
               .fontSize(12)
-              .fontWeight(this.activeSubTab === 'list' ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.activeSubTab === 'list' ? Color.White : $r('app.color.text_secondary'))
-              .backgroundColor(this.activeSubTab === 'list' ? $r('app.color.accent') : Color.Transparent)
+              .fontWeight(this.subTabIndex === 0 ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.subTabIndex === 0 ? Color.White : $r('app.color.text_secondary'))
+              .backgroundColor(this.subTabIndex === 0 ? $r('app.color.accent') : Color.Transparent)
               .borderRadius(12)
               .onClick(() => {
-                this.activeSubTab = 'list';
+                this.subTabIndex = 0;
+                this.subTabSwiperController.changeIndex(0, true);
               })
 
             Button(`评论图库 (${this.images.length})`)
               .layoutWeight(1)
               .height(32)
               .fontSize(12)
-              .fontWeight(this.activeSubTab === 'gallery' ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.activeSubTab === 'gallery' ? Color.White : $r('app.color.text_secondary'))
-              .backgroundColor(this.activeSubTab === 'gallery' ? $r('app.color.accent') : Color.Transparent)
+              .fontWeight(this.subTabIndex === 1 ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.subTabIndex === 1 ? Color.White : $r('app.color.text_secondary'))
+              .backgroundColor(this.subTabIndex === 1 ? $r('app.color.accent') : Color.Transparent)
               .borderRadius(12)
               .onClick(() => {
-                this.activeSubTab = 'gallery';
+                this.subTabIndex = 1;
+                this.subTabSwiperController.changeIndex(1, true);
               })
           }
           .layoutWeight(1)
@@ -211,7 +248,7 @@ export struct CommentsView {
           .backgroundColor($r('app.color.card_bg'))
           .borderRadius(16)
 
-          if (this.activeSubTab === 'list') {
+          if (this.subTabIndex === 0) {
             Button(this.onlyWithImages ? '仅看带图 ✓' : '仅看带图')
               .height(36)
               .fontSize(12)
@@ -226,250 +263,259 @@ export struct CommentsView {
         }
         .width('100%')
 
-        if (this.activeSubTab === 'list') {
-          if (this.filteredComments().length === 0) {
-            Column({ space: 8 }) {
-              Column() {
-                SymbolGlyph($r('sys.symbol.message'))
-                  .fontSize(24)
-                  .fontColor([$r('app.color.accent')])
-              }
-              .width(50)
-              .height(50)
-              .borderRadius(25)
-              .backgroundColor($r('app.color.accent_soft'))
-              .justifyContent(FlexAlign.Center)
+        // Swipeable Sub-Tab Pages: 评论列表 <-> 评论图库 (cascades to outer HdsTabs at edges)
+        Swiper(this.subTabSwiperController) {
+          // Page 0: Comments Text List
+          Column() {
+            if (this.filteredComments().length === 0) {
+              Column({ space: 8 }) {
+                Column() {
+                  SymbolGlyph($r('sys.symbol.message'))
+                    .fontSize(24)
+                    .fontColor([$r('app.color.accent')])
+                }
+                .width(50)
+                .height(50)
+                .borderRadius(25)
+                .backgroundColor($r('app.color.accent_soft'))
+                .justifyContent(FlexAlign.Center)
 
-              Text(this.loading ? '正在加载评论…' : '暂无评论')
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_secondary'))
-            }
-            .width('100%')
-            .layoutWeight(1)
-            .justifyContent(FlexAlign.Center)
-            .margin({ bottom: this.bottomSafeHeight + 88 })
-            .backgroundColor($r('app.color.card_bg'))
-            .borderRadius(20)
-          } else {
-            List({ space: 8, scroller: this.listScroller }) {
-              ForEach(this.filteredComments(), (c: CommentItem) => {
-                ListItem() {
-                  Column({ space: 6 }) {
-                    Row() {
-                      if (c.avatarUrl) {
-                        Image(c.avatarUrl)
-                          .width(26)
-                          .height(26)
-                          .borderRadius(13)
-                          .margin({ right: 8 })
-                      }
-                      Text(c.nickname)
-                        .fontSize(13)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor($r('app.color.accent'))
-                        .layoutWeight(1)
-                        .maxLines(1)
-                      Row({ space: 4 }) {
-                        if (c.hasAudio) {
-                          Text('语音')
-                            .fontSize(10)
-                            .fontColor($r('app.color.accent'))
-                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                            .backgroundColor($r('app.color.accent_soft'))
-                            .borderRadius(4)
+                Text(this.loading ? '正在加载评论…' : '暂无评论')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .justifyContent(FlexAlign.Center)
+              .margin({ bottom: this.bottomSafeHeight + 88 })
+              .backgroundColor($r('app.color.card_bg'))
+              .borderRadius(20)
+            } else {
+              List({ space: 8, scroller: this.listScroller }) {
+                ForEach(this.filteredComments(), (c: CommentItem) => {
+                  ListItem() {
+                    Column({ space: 6 }) {
+                      Row() {
+                        if (c.avatarUrl) {
+                          Image(c.avatarUrl)
+                            .width(26)
+                            .height(26)
+                            .borderRadius(13)
+                            .draggable(false)
+                            .margin({ right: 8 })
                         }
-                        if (c.ipLabel) {
-                          Text(c.ipLabel)
+                        Text(c.nickname)
+                          .fontSize(13)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor($r('app.color.accent'))
+                          .layoutWeight(1)
+                          .maxLines(1)
+                        Row({ space: 4 }) {
+                          if (c.hasAudio) {
+                            Text('语音')
+                              .fontSize(10)
+                              .fontColor($r('app.color.accent'))
+                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                              .backgroundColor($r('app.color.accent_soft'))
+                              .borderRadius(4)
+                          }
+                          if (c.ipLabel) {
+                            Text(c.ipLabel)
+                              .fontSize(11)
+                              .fontColor($r('app.color.text_tertiary'))
+                          }
+                          SymbolGlyph($r('sys.symbol.heart'))
+                            .fontSize(11)
+                            .fontColor([$r('app.color.text_tertiary')])
+                          Text(formatCompactCount(c.diggCount))
                             .fontSize(11)
                             .fontColor($r('app.color.text_tertiary'))
                         }
-                        SymbolGlyph($r('sys.symbol.heart'))
-                          .fontSize(11)
-                          .fontColor([$r('app.color.text_tertiary')])
-                        Text(formatCompactCount(c.diggCount))
-                          .fontSize(11)
-                          .fontColor($r('app.color.text_tertiary'))
-                      }
-                    }
-                    .width('100%')
-
-                    if (c.text) {
-                      Text(c.text)
-                        .fontSize(13)
-                        .lineHeight(19)
-                        .fontColor($r('app.color.text_primary'))
-                        .width('100%')
-                    }
-
-                    if (c.images.length > 0) {
-                      Row({ space: 6 }) {
-                        ForEach(c.images, (img: CommentImageItem) => {
-                          Stack({ alignContent: Alignment.BottomEnd }) {
-                            Image(img.previewUrl)
-                              .width(68)
-                              .height(68)
-                              .objectFit(ImageFit.Cover)
-                              .borderRadius(10)
-                              .onClick(() => {
-                                this.previewImage = img;
-                              })
-                            if (img.isLive) {
-                              Text('实况')
-                                .fontSize(9)
-                                .fontColor(Color.White)
-                                .backgroundColor('rgba(245,158,11,0.92)')
-                                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                .borderRadius(4)
-                                .margin(4)
-                            }
-                          }
-                        }, (img: CommentImageItem) => img.key)
                       }
                       .width('100%')
-                    }
 
-                    if (c.timeText) {
-                      Text(c.timeText)
-                        .fontSize(10)
-                        .fontColor($r('app.color.text_tertiary'))
-                        .width('100%')
-                    }
+                      if (c.text) {
+                        Text(c.text)
+                          .fontSize(13)
+                          .lineHeight(19)
+                          .fontColor($r('app.color.text_primary'))
+                          .width('100%')
+                      }
 
-                    if (c.repliesExpanded && c.replies.length > 0) {
-                      Column({ space: 8 }) {
-                        ForEach(c.replies, (reply: CommentItem) => {
-                          Column({ space: 4 }) {
-                            Row({ space: 4 }) {
-                              Text(reply.nickname)
-                                .fontSize(12)
-                                .fontWeight(FontWeight.Medium)
-                                .fontColor($r('app.color.text_primary'))
-                                .layoutWeight(1)
-                              if (reply.hasAudio) {
-                                Text('语音')
+                      if (c.images.length > 0) {
+                        Row({ space: 6 }) {
+                          ForEach(c.images, (img: CommentImageItem) => {
+                            Stack({ alignContent: Alignment.BottomEnd }) {
+                              Image(img.previewUrl)
+                                .width(68)
+                                .height(68)
+                                .objectFit(ImageFit.Cover)
+                                .draggable(false)
+                                .borderRadius(10)
+                                .onClick(() => {
+                                  this.openImagePreview(img);
+                                })
+                              if (img.isLive) {
+                                Text('实况')
                                   .fontSize(9)
-                                  .fontColor($r('app.color.accent'))
+                                  .fontColor(Color.White)
+                                  .backgroundColor('rgba(245,158,11,0.92)')
                                   .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                  .backgroundColor($r('app.color.accent_soft'))
                                   .borderRadius(4)
+                                  .margin(4)
                               }
-                              Row({ space: 3 }) {
-                                SymbolGlyph($r('sys.symbol.heart'))
-                                  .fontSize(10)
-                                  .fontColor([$r('app.color.text_tertiary')])
-                                Text(formatCompactCount(reply.diggCount))
-                                  .fontSize(10)
-                                  .fontColor($r('app.color.text_tertiary'))
+                            }
+                          }, (img: CommentImageItem) => img.key)
+                        }
+                        .width('100%')
+                      }
+
+                      if (c.timeText) {
+                        Text(c.timeText)
+                          .fontSize(10)
+                          .fontColor($r('app.color.text_tertiary'))
+                          .width('100%')
+                      }
+
+                      if (c.repliesExpanded && c.replies.length > 0) {
+                        Column({ space: 8 }) {
+                          ForEach(c.replies, (reply: CommentItem) => {
+                            Column({ space: 4 }) {
+                              Row({ space: 4 }) {
+                                Text(reply.nickname)
+                                  .fontSize(12)
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor($r('app.color.text_primary'))
+                                  .layoutWeight(1)
+                                if (reply.hasAudio) {
+                                  Text('语音')
+                                    .fontSize(9)
+                                    .fontColor($r('app.color.accent'))
+                                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                    .backgroundColor($r('app.color.accent_soft'))
+                                    .borderRadius(4)
+                                }
+                                Row({ space: 3 }) {
+                                  SymbolGlyph($r('sys.symbol.heart'))
+                                    .fontSize(10)
+                                    .fontColor([$r('app.color.text_tertiary')])
+                                  Text(formatCompactCount(reply.diggCount))
+                                    .fontSize(10)
+                                    .fontColor($r('app.color.text_tertiary'))
+                                }
+                              }
+                              .width('100%')
+
+                              if (reply.text) {
+                                Text(reply.text)
+                                  .fontSize(12)
+                                  .fontColor($r('app.color.text_secondary'))
+                                  .width('100%')
+                              }
+
+                              if (reply.images.length > 0) {
+                                Row({ space: 6 }) {
+                                  ForEach(reply.images, (rImg: CommentImageItem) => {
+                                    Image(rImg.previewUrl)
+                                      .width(52)
+                                      .height(52)
+                                      .objectFit(ImageFit.Cover)
+                                      .draggable(false)
+                                      .borderRadius(8)
+                                      .onClick(() => {
+                                        this.openImagePreview(rImg);
+                                      })
+                                  }, (rImg: CommentImageItem) => rImg.key)
+                                }
+                                .width('100%')
                               }
                             }
                             .width('100%')
-
-                            if (reply.text) {
-                              Text(reply.text)
-                                .fontSize(12)
-                                .fontColor($r('app.color.text_secondary'))
-                                .width('100%')
-                            }
-
-                            if (reply.images.length > 0) {
-                              Row({ space: 6 }) {
-                                ForEach(reply.images, (rImg: CommentImageItem) => {
-                                  Image(rImg.previewUrl)
-                                    .width(52)
-                                    .height(52)
-                                    .objectFit(ImageFit.Cover)
-                                    .borderRadius(8)
-                                    .onClick(() => {
-                                      this.previewImage = rImg;
-                                    })
-                                }, (rImg: CommentImageItem) => rImg.key)
-                              }
-                              .width('100%')
-                            }
-                          }
-                          .width('100%')
-                        }, (reply: CommentItem) => reply.cid)
-                      }
-                      .width('100%')
-                      .padding({ left: 10, top: 4 })
-                      .border({ width: { left: 2 }, color: $r('app.color.divider') })
-                    }
-
-                    if (c.replyCount > 0 || c.replies.length > 0) {
-                      Row({ space: 12 }) {
-                        if (this.loadingReplyCid === c.cid) {
-                          Row({ space: 6 }) {
-                            LoadingProgress()
-                              .width(12)
-                              .height(12)
-                              .color($r('app.color.accent'))
-                            Text('正在加载回复…')
-                              .fontSize(11)
-                              .fontColor($r('app.color.text_secondary'))
-                          }
-                        } else if (!c.repliesExpanded) {
-                          Row({ space: 4 }) {
-                            Text(`展开 ${Math.max(c.replyCount, c.replies.length)} 条回复`)
-                              .fontSize(11)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor($r('app.color.accent'))
-                            SymbolGlyph($r('sys.symbol.chevron_down'))
-                              .fontSize(11)
-                              .fontColor([$r('app.color.accent')])
-                          }
-                          .padding({ top: 3, bottom: 3, right: 8 })
-                          .onClick(() => {
-                            this.onToggleOrLoadReplies(c.cid, false);
-                          })
-                        } else {
-                          if (c.replyHasMore) {
-                            Text('加载更多回复')
-                              .fontSize(11)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor($r('app.color.accent'))
-                              .padding({ top: 3, bottom: 3, right: 8 })
-                              .onClick(() => {
-                                this.onToggleOrLoadReplies(c.cid, true);
-                              })
-                          }
-                          Row({ space: 3 }) {
-                            Text('收起回复')
-                              .fontSize(11)
-                              .fontColor($r('app.color.text_tertiary'))
-                            SymbolGlyph($r('sys.symbol.chevron_up'))
-                              .fontSize(11)
-                              .fontColor([$r('app.color.text_tertiary')])
-                          }
-                          .padding({ top: 3, bottom: 3, right: 8 })
-                          .onClick(() => {
-                            this.onToggleOrLoadReplies(c.cid, false);
-                          })
+                          }, (reply: CommentItem) => reply.cid)
                         }
+                        .width('100%')
+                        .padding({ left: 10, top: 4 })
+                        .border({ width: { left: 2 }, color: $r('app.color.divider') })
                       }
-                      .width('100%')
-                      .padding({ top: 2 })
-                    }
-                  }
-                  .width('100%')
-                  .padding(12)
-                  .backgroundColor($r('app.color.card_bg'))
-                  .borderRadius(16)
-                }
-              }, (c: CommentItem) => `${c.cid}_${c.replies.length}_${c.repliesExpanded}_${this.loadingReplyCid === c.cid}`)
 
-              ListItem() {
-                Column()
-                  .width('100%')
-                  .height(this.bottomSafeHeight + 92)
+                      if (c.replyCount > 0 || c.replies.length > 0) {
+                        Row({ space: 12 }) {
+                          if (this.loadingReplyCid === c.cid) {
+                            Row({ space: 6 }) {
+                              LoadingProgress()
+                                .width(12)
+                                .height(12)
+                                .color($r('app.color.accent'))
+                              Text('正在加载回复…')
+                                .fontSize(11)
+                                .fontColor($r('app.color.text_secondary'))
+                            }
+                          } else if (!c.repliesExpanded) {
+                            Row({ space: 4 }) {
+                              Text(`展开 ${Math.max(c.replyCount, c.replies.length)} 条回复`)
+                                .fontSize(11)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor($r('app.color.accent'))
+                              SymbolGlyph($r('sys.symbol.chevron_down'))
+                                .fontSize(11)
+                                .fontColor([$r('app.color.accent')])
+                            }
+                            .padding({ top: 3, bottom: 3, right: 8 })
+                            .onClick(() => {
+                              this.onToggleOrLoadReplies(c.cid, false);
+                            })
+                          } else {
+                            if (c.replyHasMore) {
+                              Text('加载更多回复')
+                                .fontSize(11)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor($r('app.color.accent'))
+                                .padding({ top: 3, bottom: 3, right: 8 })
+                                .onClick(() => {
+                                  this.onToggleOrLoadReplies(c.cid, true);
+                                })
+                            }
+                            Row({ space: 3 }) {
+                              Text('收起回复')
+                                .fontSize(11)
+                                .fontColor($r('app.color.text_tertiary'))
+                              SymbolGlyph($r('sys.symbol.chevron_up'))
+                                .fontSize(11)
+                                .fontColor([$r('app.color.text_tertiary')])
+                            }
+                            .padding({ top: 3, bottom: 3, right: 8 })
+                            .onClick(() => {
+                              this.onToggleOrLoadReplies(c.cid, false);
+                            })
+                          }
+                        }
+                        .width('100%')
+                        .padding({ top: 2 })
+                      }
+                    }
+                    .width('100%')
+                    .padding(12)
+                    .backgroundColor($r('app.color.card_bg'))
+                    .borderRadius(16)
+                  }
+                }, (c: CommentItem) => `${c.cid}_${c.replies.length}_${c.repliesExpanded}_${this.loadingReplyCid === c.cid}`)
+
+                ListItem() {
+                  Column()
+                    .width('100%')
+                    .height(this.bottomSafeHeight + 92)
+                }
               }
+              .width('100%')
+              .layoutWeight(1)
+              .scrollBar(BarState.Off)
             }
-            .width('100%')
-            .layoutWeight(1)
-            .scrollBar(BarState.Off)
           }
-        } else {
-          // Image Gallery Sub-tab
+          .width('100%')
+          .height('100%')
+
+          // Page 1: Comment Image Gallery
           Column({ space: 8 }) {
             Row() {
               Text(`共 ${this.images.length} 张 · 已选 ${this.selectedKeys.length} 张`)
@@ -503,7 +549,7 @@ export struct CommentsView {
               .backgroundColor($r('app.color.card_bg'))
               .borderRadius(20)
             } else {
-              Grid() {
+              Grid(this.galleryGridScroller) {
                 ForEach(this.images, (img: CommentImageItem) => {
                   GridItem() {
                     Stack({ alignContent: Alignment.TopStart }) {
@@ -511,9 +557,10 @@ export struct CommentsView {
                         .width('100%')
                         .aspectRatio(1)
                         .objectFit(ImageFit.Cover)
+                        .draggable(false)
                         .borderRadius(12)
                         .onClick(() => {
-                          this.previewImage = img;
+                          this.openImagePreview(img);
                         })
 
                       Checkbox({ name: img.key, group: 'comment_imgs' })
@@ -540,6 +587,31 @@ export struct CommentsView {
                         .padding(6)
                         .hitTestBehavior(HitTestMode.None)
                       }
+
+                      if (img.savedToGallery) {
+                        Column() {
+                          Blank()
+                          Row() {
+                            Blank()
+                            Row({ space: 2 }) {
+                              SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                                .fontSize(12)
+                                .fontColor(['#10B981'])
+                              Text('已存')
+                                .fontSize(9)
+                                .fontColor(Color.White)
+                            }
+                            .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                            .backgroundColor('rgba(17,24,39,0.72)')
+                            .borderRadius(8)
+                          }
+                          .width('100%')
+                          .padding(5)
+                        }
+                        .width('100%')
+                        .aspectRatio(1)
+                        .hitTestBehavior(HitTestMode.None)
+                      }
                     }
                     .border({
                       width: this.isKeySelected(img.key) ? 2 : 0,
@@ -547,13 +619,14 @@ export struct CommentsView {
                     })
                     .borderRadius(12)
                   }
-                }, (img: CommentImageItem) => img.key)
+                }, (img: CommentImageItem) => `${img.key}_${img.savedToGallery}_${this.savedUpdateTick}`)
               }
               .columnsTemplate('1fr 1fr 1fr')
               .columnsGap(8)
               .rowsGap(8)
               .width('100%')
               .layoutWeight(1)
+              .scrollBar(BarState.Off)
 
               Row({ space: 10 }) {
                 Button('缓存至沙箱')
@@ -564,28 +637,49 @@ export struct CommentsView {
                   .fontColor($r('app.color.accent'))
                   .backgroundColor($r('app.color.accent_soft'))
                   .borderRadius(19)
-                  .enabled(this.selectedKeys.length > 0)
+                  .enabled(this.selectedKeys.length > 0 && !this.busySavingImages)
                   .onClick(() => {
                     this.onDownloadSelectedImages(this.selectedKeys);
                   })
 
                 Row() {
-                  SaveButton({
-                    icon: SaveIconStyle.FULL_FILLED,
-                    text: SaveDescription.SAVE_TO_GALLERY,
-                    buttonType: ButtonType.Capsule,
-                  })
-                    .height(38)
-                    .backgroundColor($r('app.color.accent'))
-                    .fontColor(Color.White)
-                    .iconColor(Color.White)
-                    .enabled(this.selectedKeys.length > 0 && !this.savingImages)
-                    .onClick((_ev: ClickEvent, result: SaveButtonOnClickResult) => {
-                      if (result === SaveButtonOnClickResult.SUCCESS && this.selectedKeys.length > 0) {
-                        const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                        this.onSaveSelectedToGallery(ctx, this.selectedKeys);
+                  if (this.allSelectedImagesSaved() && !this.resaveBatchUnlocked) {
+                    Button({ type: ButtonType.Capsule }) {
+                      Row({ space: 5 }) {
+                        SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                          .fontSize(14)
+                          .fontColor(['#10B981'])
+                        Text(this.selectedKeys.length === 1 ? '已保存这张图片' : '已保存所选图片')
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#10B981')
                       }
+                      .padding({ left: 12, right: 12 })
+                    }
+                    .height(38)
+                    .backgroundColor('rgba(16,185,129,0.14)')
+                    .border({ width: 1, color: 'rgba(16,185,129,0.35)' })
+                    .onClick(() => {
+                      this.resaveBatchUnlocked = true;
                     })
+                  } else {
+                    SaveButton({
+                      icon: SaveIconStyle.LINES,
+                      text: SaveDescription.SAVE,
+                      buttonType: ButtonType.Capsule,
+                    })
+                      .height(38)
+                      .backgroundColor($r('app.color.accent'))
+                      .fontColor(Color.White)
+                      .iconColor(Color.White)
+                      .enabled(this.selectedKeys.length > 0 && !this.busySavingImages)
+                      .onClick((_ev: ClickEvent, result: SaveButtonOnClickResult) => {
+                        if (result === SaveButtonOnClickResult.SUCCESS && this.selectedKeys.length > 0) {
+                          const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+                          this.onSaveSelectedToGallery(ctx, this.selectedKeys);
+                        }
+                      })
+                  }
                 }
                 .layoutWeight(1)
                 .justifyContent(FlexAlign.Center)
@@ -594,56 +688,249 @@ export struct CommentsView {
               .padding({ bottom: this.bottomSafeHeight + 86 })
             }
           }
-          .layoutWeight(1)
+          .height('100%')
           .width('100%')
         }
+        .width('100%')
+        .layoutWeight(1)
+        .index(this.subTabIndex)
+        .loop(false)
+        .indicator(false)
+        .duration(240)
+        .effectMode(EdgeEffect.Spring)
+        .nestedScroll(SwiperNestedScrollMode.SELF_FIRST)
+        .onAnimationStart((_idx: number, targetIdx: number) => {
+          this.subTabIndex = targetIdx;
+        })
+        .onChange((idx: number) => {
+          this.subTabIndex = idx;
+        })
       }
       .width('100%')
       .height('100%')
       .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 0 })
       .backgroundColor($r('app.color.page_bg'))
-
-      // Comment Image Lightbox Overlay
-      if (this.previewImage !== null) {
-        Column({ space: 12 }) {
-          Row() {
-            Text(`@${this.previewImage.nickname}${this.previewImage.isLive ? ' · 实况动图' : ''}`)
-              .fontSize(14)
-              .fontColor(Color.White)
-              .layoutWeight(1)
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.xmark'))
-                .fontSize(16)
-                .fontColor([Color.White])
-            }
-            .width(34)
-            .height(34)
-            .backgroundColor('rgba(255,255,255,0.18)')
-            .onClick(() => {
-              this.previewImage = null;
-            })
-          }
-          .width('100%')
-
-          Image(
-            this.previewImage.originUrls.length > 0
-              ? this.previewImage.originUrls[0]
-              : this.previewImage.previewUrl
-          )
-            .layoutWeight(1)
-            .width('100%')
-            .objectFit(ImageFit.Contain)
-        }
-        .width('100%')
-        .height('100%')
-        .padding({ left: 16, right: 16, top: this.topSafeHeight + 12, bottom: this.bottomSafeHeight + 16 })
-        .backgroundColor('rgba(0,0,0,0.92)')
-        .onClick(() => {
-          this.previewImage = null;
-        })
-      }
     }
     .width('100%')
     .height('100%')
+  }
+}
+
+@Component
+export struct CommentImageLightbox {
+  @StorageProp('topSafeHeight') topSafeHeight: number = 38;
+  @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
+
+  @Prop images: CommentImageItem[] = [];
+  @Prop initialImage: CommentImageItem = new CommentImageItem();
+  @Prop busySaving: boolean = false;
+  @Prop @Watch('onSavedTickChanged') savedUpdateTick: number = 0;
+
+  @State currentIndex: number = 0;
+  @State zoomScale: number = 1.0;
+  @State baseScale: number = 1.0;
+  @State resaveUnlockedKey: string = '';
+
+  private swiperController: SwiperController = new SwiperController();
+
+  onClose: () => void = () => {};
+  onSaveImage: (context: common.UIAbilityContext, key: string) => void = (
+    _c: common.UIAbilityContext,
+    _k: string
+  ) => {};
+
+  aboutToAppear(): void {
+    const list = this.getDisplayList();
+    let idx = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].key === this.initialImage.key) {
+        idx = i;
+        break;
+      }
+    }
+    this.currentIndex = idx;
+  }
+
+  onSavedTickChanged(): void {
+    this.resaveUnlockedKey = '';
+  }
+
+  private getDisplayList(): CommentImageItem[] {
+    if (this.images.length > 0) {
+      for (let i = 0; i < this.images.length; i++) {
+        if (this.images[i].key === this.initialImage.key) {
+          return this.images;
+        }
+      }
+    }
+    return [this.initialImage];
+  }
+
+  private currentItem(): CommentImageItem {
+    const list = this.getDisplayList();
+    const idx = Math.max(0, Math.min(this.currentIndex, list.length - 1));
+    return list[idx];
+  }
+
+  private isCurrentSaved(): boolean {
+    const _tick = this.savedUpdateTick;
+    if (_tick < 0) {
+      return false;
+    }
+    return this.currentItem().savedToGallery;
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text(
+          `@${this.currentItem().nickname || '匿名'}${this.currentItem().isLive ? ' · 实况动图' : ''}`
+        )
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        if (this.getDisplayList().length > 1) {
+          Text(`${this.currentIndex + 1}/${this.getDisplayList().length}`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .backgroundColor('rgba(255,255,255,0.16)')
+            .borderRadius(14)
+        }
+
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(16)
+            .fontColor([Color.White])
+        }
+        .width(34)
+        .height(34)
+        .backgroundColor('rgba(255,255,255,0.18)')
+        .onClick(() => {
+          this.onClose();
+        })
+      }
+      .width('100%')
+
+      Swiper(this.swiperController) {
+        ForEach(this.getDisplayList(), (item: CommentImageItem) => {
+          Stack({ alignContent: Alignment.Center }) {
+            Image(item.originUrls.length > 0 ? item.originUrls[0] : item.previewUrl)
+              .alt(item.previewUrl)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+              .draggable(false)
+              .scale({ x: this.zoomScale, y: this.zoomScale })
+              .gesture(
+                GestureGroup(
+                  GestureMode.Parallel,
+                  PinchGesture({ fingers: 2 })
+                    .onActionStart(() => {
+                      this.baseScale = this.zoomScale;
+                    })
+                    .onActionUpdate((event: GestureEvent) => {
+                      const next = this.baseScale * event.scale;
+                      this.zoomScale = Math.max(1.0, Math.min(4.0, next));
+                    }),
+                  TapGesture({ count: 2 })
+                    .onAction(() => {
+                      this.zoomScale = this.zoomScale > 1.05 ? 1.0 : 2.2;
+                    }),
+                  TapGesture({ count: 1 })
+                    .onAction(() => {
+                      this.onClose();
+                    })
+                )
+              )
+          }
+          .width('100%')
+          .height('100%')
+        }, (item: CommentImageItem) => item.key)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .index(this.currentIndex)
+      .cachedCount(1)
+      .duration(200)
+      .indicator(false)
+      .loop(false)
+      .onAnimationStart((_idx: number, targetIdx: number) => {
+        const list = this.getDisplayList();
+        if (targetIdx >= 0 && targetIdx < list.length) {
+          this.currentIndex = targetIdx;
+          this.zoomScale = 1.0;
+          this.resaveUnlockedKey = '';
+        }
+      })
+      .onChange((idx: number) => {
+        const list = this.getDisplayList();
+        if (idx >= 0 && idx < list.length) {
+          this.currentIndex = idx;
+          this.zoomScale = 1.0;
+          this.resaveUnlockedKey = '';
+        }
+      })
+
+      Row({ space: 10 }) {
+        if (this.isCurrentSaved() && this.resaveUnlockedKey !== this.currentItem().key) {
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                .fontSize(16)
+                .fontColor(['#6EE7B7'])
+              Text('已保存')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#6EE7B7')
+            }
+            .padding({ left: 18, right: 18 })
+          }
+          .height(40)
+          .backgroundColor('rgba(16,185,129,0.22)')
+          .border({ width: 1, color: 'rgba(110,231,183,0.45)' })
+          .onClick(() => {
+            this.resaveUnlockedKey = this.currentItem().key;
+          })
+        } else {
+          SaveButton({
+            icon: SaveIconStyle.LINES,
+            text: SaveDescription.SAVE,
+            buttonType: ButtonType.Capsule,
+          })
+            .height(40)
+            .fontSize(14)
+            .iconSize(16)
+            .padding({ left: 18, right: 18, top: 8, bottom: 8 })
+            .backgroundColor('#262830')
+            .fontColor(Color.White)
+            .iconColor(Color.White)
+            .enabled(!this.busySaving)
+            .onClick((_ev: ClickEvent, result: SaveButtonOnClickResult) => {
+              if (result === SaveButtonOnClickResult.SUCCESS) {
+                const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+                this.onSaveImage(ctx, this.currentItem().key);
+              }
+            })
+        }
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.End)
+      .padding({ top: 4, bottom: 4 })
+    }
+    .width('100%')
+    .height('100%')
+    .padding({
+      left: 16,
+      right: 16,
+      top: this.topSafeHeight + 12,
+      bottom: Math.max(20, this.bottomSafeHeight + 14),
+    })
+    .backgroundColor('rgba(0,0,0,0.95)')
   }
 }

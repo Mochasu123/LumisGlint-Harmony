@@ -35,6 +35,71 @@ export function isWatermarkedUrl(url: string): boolean {
   return false;
 }
 
+export function isWebpUrl(url: string): boolean {
+  const qIdx = url.indexOf('?');
+  const pathPart = (qIdx >= 0 ? url.slice(0, qIdx) : url).toLowerCase();
+  return pathPart.endsWith('.webp') || pathPart.indexOf('.webp') >= 0;
+}
+
+/**
+ * Filter image URLs:
+ * 1) Drop 抖音号 watermarked URLs whenever clean ones exist.
+ * 2) Drop `.webp` URLs whenever standard `.jpeg`/`.jpg`/`.png` URLs exist.
+ * 3) Keep at most `maxClean` (default 2: primary + 1 mirror).
+ */
+export function filterPreferredImageUrls(urls: string[], maxClean: number = 2): string[] {
+  const cleanNonWebp: string[] = [];
+  const cleanWebp: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < urls.length; i++) {
+    const u = urls[i].trim();
+    if (!u || seen.has(u)) {
+      continue;
+    }
+    seen.add(u);
+    if (isWatermarkedUrl(u)) {
+      continue;
+    }
+    if (isWebpUrl(u)) {
+      cleanWebp.push(u);
+    } else {
+      cleanNonWebp.push(u);
+    }
+  }
+  if (cleanNonWebp.length > 0) {
+    return cleanNonWebp.slice(0, maxClean);
+  }
+  if (cleanWebp.length > 0) {
+    return cleanWebp.slice(0, maxClean);
+  }
+  return urls.slice(0, 1);
+}
+
+/**
+ * Filter video URLs: keep ONLY watermark-free mirrors of the highest clarity tier
+ * (input is already sorted highest bitrate first), dropping low-res tiers & `playwm`.
+ */
+export function filterPreferredVideoUrls(urls: string[], maxClean: number = 3): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < urls.length && out.length < maxClean; i++) {
+    const u = urls[i].trim();
+    if (!u || seen.has(u) || isWatermarkedUrl(u)) {
+      continue;
+    }
+    seen.add(u);
+    out.push(u);
+  }
+  if (out.length === 0) {
+    return urls.slice(0, 2);
+  }
+  return out;
+}
+
+export function slimUrlList(urls: string[], maxClean: number): string[] {
+  return filterPreferredVideoUrls(urls, maxClean);
+}
+
 export function dedupeAndPreferWatermarkFree(urls: string[]): string[] {
   const seen = new Set<string>();
   const clean: string[] = [];
@@ -95,7 +160,9 @@ function collectBitrateUrls(videoRec: Record<string, Object> | null, preferH264:
     return b.bitrate - a.bitrate;
   });
   const out: string[] = [];
-  for (let i = 0; i < candidates.length; i++) {
+  // Keep only the top 1-2 highest-bitrate tiers (avoid storing low-res 540p/360p fallback streams)
+  const tierCap = Math.min(candidates.length, 2);
+  for (let i = 0; i < tierCap; i++) {
     const list = candidates[i].urls;
     for (let j = 0; j < list.length; j++) {
       out.push(list[j]);
@@ -255,18 +322,20 @@ export function extractAwemeWork(
       const asset = new MediaAssetItem();
       asset.index = work.assets.length;
       asset.kind = isLive && liveVideoUrls.length > 0 ? 'live_photo' : 'image';
-      asset.imageUrls = imgUrls;
-      asset.videoUrls = liveVideoUrls;
-      asset.thumbUrl = imgUrls[imgUrls.length - 1];
+      asset.imageUrls = filterPreferredImageUrls(imgUrls, 2);
+      asset.videoUrls = filterPreferredVideoUrls(liveVideoUrls, 3);
+      asset.thumbUrl = asset.imageUrls.length > 0 ? asset.imageUrls[0] : imgUrls[0];
       asset.width = getNumber(imgRec, 'width', getNumber(imgRec, 'w', 0));
       asset.height = getNumber(imgRec, 'height', getNumber(imgRec, 'h', 0));
       asset.durationMs = getNumber(slideVideo, 'duration', 0);
       work.assets.push(asset);
     }
 
+    work.assetCount = work.assets.length;
+    work.hasMusic = work.musicUrls.length > 0;
     work.isLivePhoto = liveCount > 0;
     const coverRec = getNestedRecord(videoRec, 'cover');
-    const coverUrls = extractUrlList(coverRec);
+    const coverUrls = filterPreferredImageUrls(extractUrlList(coverRec), 1);
     if (coverUrls.length > 0) {
       work.coverUrl = coverUrls[0];
     } else if (work.assets.length > 0) {
@@ -280,9 +349,9 @@ export function extractAwemeWork(
   }
 
   work.mediaType = 'video';
-  const playUrls = collectVideoPlayUrls(videoRec);
-  const coverUrls = extractUrlList(getNestedRecord(videoRec, 'cover'));
-  const originCoverUrls = extractUrlList(getNestedRecord(videoRec, 'origin_cover'));
+  const playUrls = filterPreferredVideoUrls(collectVideoPlayUrls(videoRec), 3);
+  const coverUrls = filterPreferredImageUrls(extractUrlList(getNestedRecord(videoRec, 'cover')), 1);
+  const originCoverUrls = filterPreferredImageUrls(extractUrlList(getNestedRecord(videoRec, 'origin_cover')), 1);
   if (originCoverUrls.length > 0) {
     work.coverUrl = originCoverUrls[0];
   } else if (coverUrls.length > 0) {
@@ -308,6 +377,8 @@ export function extractAwemeWork(
     asset.durationMs = work.durationMs;
     work.assets.push(asset);
   }
+  work.assetCount = work.assets.length;
+  work.hasMusic = work.musicUrls.length > 0;
   return work;
 }
 

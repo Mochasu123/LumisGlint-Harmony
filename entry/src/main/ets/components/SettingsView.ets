@@ -1,5 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
-import { AccountStatus, AppPreferences, ThemeMode, ToastKind } from '../model/DouyinModels';
+import { AccountStatus, AppPreferences, ThemeMode, ToastKind, ViewerTheme } from '../model/DouyinModels';
 
 @Component
 export struct SettingsView {
@@ -23,7 +23,11 @@ export struct SettingsView {
   onUpdatePrefs: (prefs: AppPreferences) => void = (_p: AppPreferences) => {};
   onThemeModeChange: (mode: ThemeMode) => void = (_m: ThemeMode) => {};
   onClearWorkspaceCache: () => void = () => {};
+  onClearSavedMarks: () => void = () => {};
+  onCacheAllOffline: () => void = () => {};
   onShowToast: (kind: ToastKind, msg: string) => void = (_k: ToastKind, _m: string) => {};
+  @Prop uncachedWorkCount: number = 0;
+  @Prop backgroundCaching: boolean = false;
 
   aboutToAppear(): void {
     if (this.savedCookiePreview && !this.cookieInput) {
@@ -38,8 +42,35 @@ export struct SettingsView {
     next.creatorMaxItems = this.preferences.creatorMaxItems;
     next.autoDownloadAfterParse = this.preferences.autoDownloadAfterParse;
     next.themeMode = this.preferences.themeMode;
+    next.autoParseOnPaste = this.preferences.autoParseOnPaste;
+    next.viewerTheme = this.preferences.viewerTheme;
+    next.liveAutoLoop = this.preferences.liveAutoLoop;
+    next.autoOpenAfterSingleParse = this.preferences.autoOpenAfterSingleParse;
+    next.autoCacheLocal = this.preferences.autoCacheLocal;
     mutator(next);
     this.onUpdatePrefs(next);
+  }
+
+  private confirmClearSavedMarks(): void {
+    this.getUIContext().showAlertDialog({
+      title: '清除入库记录？',
+      message: '将忘记所有作品「已存入相册」的标记，之后可重新保存。相册里已保存的照片和视频不会被删除。',
+      autoCancel: true,
+      alignment: DialogAlignment.Bottom,
+      offset: { dx: 0, dy: -20 },
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        },
+      },
+      secondaryButton: {
+        value: '清除',
+        fontColor: $r('app.color.danger_text'),
+        action: () => {
+          this.onClearSavedMarks();
+        },
+      },
+    });
   }
 
   private isCookieEditorExpanded(): boolean {
@@ -301,6 +332,152 @@ export struct SettingsView {
           Divider().color($r('app.color.divider'))
 
           Row() {
+            Column({ space: 2 }) {
+              Text('大图背景')
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+              Text('查看图片/视频时的画布底色')
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Row({ space: 6 }) {
+              ForEach([
+                ['auto', '跟随'],
+                ['dark', '黑色'],
+                ['light', '白色'],
+              ], (pair: string[]) => {
+                Button(pair[1])
+                  .height(28)
+                  .fontSize(11)
+                  .fontColor(this.preferences.viewerTheme === pair[0] ? Color.White : $r('app.color.text_secondary'))
+                  .backgroundColor(this.preferences.viewerTheme === pair[0] ? $r('app.color.accent') : $r('app.color.pill_bg'))
+                  .borderRadius(10)
+                  .padding({ left: 10, right: 10 })
+                  .onClick(() => {
+                    const nextTheme = pair[0] as ViewerTheme;
+                    this.updatePref((p: AppPreferences) => {
+                      p.viewerTheme = nextTheme;
+                    });
+                  })
+              })
+            }
+          }
+          .width('100%')
+
+          Divider().color($r('app.color.divider'))
+
+          Row() {
+            Column({ space: 2 }) {
+              Text('实况图自动循环播放')
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+              Text('关闭后需长按实况图播放')
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({
+              type: ToggleType.Switch,
+              isOn: this.preferences.liveAutoLoop,
+            })
+              .selectedColor($r('app.color.accent'))
+              .onChange((isOn: boolean) => {
+                this.updatePref((p: AppPreferences) => {
+                  p.liveAutoLoop = isOn;
+                });
+              })
+          }
+          .width('100%')
+
+          Divider().color($r('app.color.divider'))
+
+          Row() {
+            Column({ space: 2 }) {
+              Text('粘贴后自动解析')
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+              Text('剪贴板含链接时，点「粘贴」一步完成解析')
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({
+              type: ToggleType.Switch,
+              isOn: this.preferences.autoParseOnPaste,
+            })
+              .selectedColor($r('app.color.accent'))
+              .onChange((isOn: boolean) => {
+                this.updatePref((p: AppPreferences) => {
+                  p.autoParseOnPaste = isOn;
+                });
+              })
+          }
+          .width('100%')
+
+          Divider().color($r('app.color.divider'))
+
+          Row() {
+            Column({ space: 2 }) {
+              Text('单链接解析后自动预览')
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+              Text('解析单个作品完成后直接打开大图/视频')
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({
+              type: ToggleType.Switch,
+              isOn: this.preferences.autoOpenAfterSingleParse,
+            })
+              .selectedColor($r('app.color.accent'))
+              .onChange((isOn: boolean) => {
+                this.updatePref((p: AppPreferences) => {
+                  p.autoOpenAfterSingleParse = isOn;
+                });
+              })
+          }
+          .width('100%')
+
+          Divider().color($r('app.color.divider'))
+
+          Row() {
+            Column({ space: 2 }) {
+              Text('解析后自动缓存到本地')
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+              Text('永久保留在本地画廊，彻底消除抖音链接过期')
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({
+              type: ToggleType.Switch,
+              isOn: this.preferences.autoCacheLocal,
+            })
+              .selectedColor($r('app.color.accent'))
+              .onChange((isOn: boolean) => {
+                this.updatePref((p: AppPreferences) => {
+                  p.autoCacheLocal = isOn;
+                });
+              })
+          }
+          .width('100%')
+
+          Divider().color($r('app.color.divider'))
+
+          Row() {
             Text('图文自动下载背景音乐')
               .fontSize(13)
               .fontColor($r('app.color.text_primary'))
@@ -347,16 +524,54 @@ export struct SettingsView {
 
           Divider().color($r('app.color.divider'))
 
-          Button('清空解析工作台缓存')
-            .height(36)
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
-            .backgroundColor($r('app.color.pill_bg'))
-            .borderRadius(18)
+          if (this.uncachedWorkCount > 0 || this.backgroundCaching) {
+            Button(
+              this.backgroundCaching
+                ? '正在后台离线缓存画廊作品…'
+                : `一键离线缓存全部未下载作品 (${this.uncachedWorkCount})`
+            )
+              .height(38)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .backgroundColor($r('app.color.accent'))
+              .borderRadius(19)
+              .width('100%')
+              .enabled(!this.backgroundCaching)
+              .onClick(() => {
+                this.onCacheAllOffline();
+              })
+          }
+
+          Row({ space: 8 }) {
+            Button('清除入库记录')
+              .height(36)
+              .fontSize(12)
+              .fontColor($r('app.color.danger_text'))
+              .backgroundColor($r('app.color.danger_bg'))
+              .borderRadius(18)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.confirmClearSavedMarks();
+              })
+
+            Button('清空解析工作台')
+              .height(36)
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+              .backgroundColor($r('app.color.pill_bg'))
+              .borderRadius(18)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.onClearWorkspaceCache();
+              })
+          }
+          .width('100%')
+
+          Text('「清除入库记录」只会忘记哪些照片/视频已存过相册，不会删除相册里的文件。')
+            .fontSize(11)
+            .fontColor($r('app.color.text_tertiary'))
             .width('100%')
-            .onClick(() => {
-              this.onClearWorkspaceCache();
-            })
         }
         .width('100%')
         .padding(14)

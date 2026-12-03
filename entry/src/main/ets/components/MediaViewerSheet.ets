@@ -1,10 +1,52 @@
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { media } from '@kit.MediaKit';
+import { curves } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MovingPhotoView, MovingPhotoViewController, photoAccessHelper } from '@kit.MediaLibraryKit';
-import { AwemeWork, MediaAssetItem } from '../model/DouyinModels';
+import { AwemeWork, MediaAssetItem, ViewerTheme } from '../model/DouyinModels';
 import { MediaDownloadService } from '../service/MediaDownloadService';
+import { ArrayDataSource } from '../utils/ArrayDataSource';
 import { formatCompactCount } from '../utils/JsonHelper';
+import {
+  cleanImageUrl,
+  formatMediaTime,
+  isDouyinVideoUrlExpired,
+  thumbSourceSize,
+  viewerSourceSize,
+} from '../utils/MediaUrls';
+
+const MAX_ZOOM = 5.0;
+const DOUBLE_TAP_ZOOM = 2.5;
+const LIVE_CACHE_LIMIT = 4;
+const VIDEO_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36';
+const SPEED_STEPS: number[] = [1.0, 1.25, 1.5, 2.0];
+const SPEED_ENUMS: media.PlaybackSpeed[] = [
+  media.PlaybackSpeed.SPEED_FORWARD_1_00_X,
+  media.PlaybackSpeed.SPEED_FORWARD_1_25_X,
+  media.PlaybackSpeed.SPEED_FORWARD_1_50_X,
+  media.PlaybackSpeed.SPEED_FORWARD_2_00_X,
+];
+
+class VideoSurfaceController extends XComponentController {
+  private onCreatedCb: (surfaceId: string) => void;
+  private onDestroyedCb: () => void;
+
+  constructor(onCreated: (surfaceId: string) => void, onDestroyed: () => void) {
+    super();
+    this.onCreatedCb = onCreated;
+    this.onDestroyedCb = onDestroyed;
+  }
+
+  onSurfaceCreated(surfaceId: string): void {
+    this.onCreatedCb(surfaceId);
+  }
+
+  onSurfaceDestroyed(_surfaceId: string): void {
+    this.onDestroyedCb();
+  }
+}
 
 @Component
 export struct MediaViewerSheet {
@@ -16,34 +58,94 @@ export struct MediaViewerSheet {
   @Prop busySavingGallery: boolean = false;
   @Prop busyExportingMusic: boolean = false;
   @Prop cacheDir: string = '';
+  @Prop @Watch('onSavedTickChanged') savedUpdateTick: number = 0;
+  @Prop viewerTheme: ViewerTheme = 'auto';
+  @Prop liveAutoLoop: boolean = true;
 
   @State slideIndex: number = 0;
   @State chromeVisible: boolean = true;
   @State zoomScale: number = 1.0;
-  @State baseScale: number = 1.0;
+  @State panX: number = 0;
+  @State panY: number = 0;
+  @State resaveUnlockedSlideIdx: number = -1;
+  @State titleExpanded: boolean = false;
+  @State filmstripReady: boolean = false;
 
+  // Live Photo states
   @State activeMovingPhoto: photoAccessHelper.MovingPhoto | undefined = undefined;
   @State loadedLiveSlideIdx: number = -1;
   @State loadingLiveSlideIdx: number = -1;
   @State livePlaying: boolean = false;
-  @State liveMuted: boolean = false;
+  @State liveMuted: boolean = true;
 
+  // Video AVPlayer + XComponent states
+  @State stageW: number = 360;
+  @State stageH: number = 580;
+  @State videoNaturalW: number = 9;
+  @State videoNaturalH: number = 16;
+  @State videoPlaying: boolean = false;
+  @State videoBuffering: boolean = false;
+  @State videoFirstFrame: boolean = false;
+  @State videoMuted: boolean = false;
+  @State videoCurrentMs: number = 0;
+  @State videoDurationMs: number = 0;
+  @State videoSpeedIdx: number = 0;
+  @State videoStatusText: string = '';
+  @State videoFailed: boolean = false;
+
+  // Multi-select sheet
   @State showSelectSheet: boolean = false;
   @State selectedSlideIndices: number[] = [];
 
+  // Gallery BGM
   @State bgmPlaying: boolean = false;
   @State bgmLoading: boolean = false;
   @State filmstripEdgeOffset: number = 140;
 
   private swiperController: SwiperController = new SwiperController();
   private thumbScroller: Scroller = new Scroller();
-  private videoController: VideoController = new VideoController();
   private movingPhotoController: MovingPhotoViewController = new MovingPhotoViewController();
+  private videoSurfaceController: VideoSurfaceController = new VideoSurfaceController(
+    (sid: string) => {
+      this.onVideoSurfaceReady(sid);
+    },
+    () => {
+      this.videoSurfaceId = '';
+    }
+  );
+  private slideSource: ArrayDataSource<MediaAssetItem> = new ArrayDataSource<MediaAssetItem>();
+
+  // Video playback internals
+  private videoPlayer: media.AVPlayer | null = null;
+  private videoFd: number = -1;
+  private videoSurfaceId: string = '';
+  private videoLoadSeq: number = 0;
+  private videoUrlIdx: number = 0;
+  private videoCandidateUrls: string[] = [];
+  private videoRefreshedOnce: boolean = false;
+  private videoTriedLocalFallback: boolean = false;
+  private isSeekingVideo: boolean = false;
+
+  // BGM playback internals
   private bgmPlayer: media.AVPlayer | null = null;
   private bgmFd: number = -1;
+  private bgmPrepared: boolean = false;
+  private bgmPendingPlay: boolean = false;
+  private bgmTriedLocalFallback: boolean = false;
+  private bgmPrewarmTimerId: number = -1;
+  private filmstripTimerId: number = -1;
+
+  // Live photo internals
   private liveReqSeq: number = 0;
   private livePrepTimerId: number = -1;
+  private livePhotoCache: Map<number, photoAccessHelper.MovingPhoto> = new Map();
+  private livePrefetching: Set<number> = new Set();
   private isDraggingFilmstrip: boolean = false;
+  private lastWorkId: string = '';
+  private lastAssetCount: number = 0;
+  private baseScale: number = 1.0;
+  private basePanX: number = 0;
+  private basePanY: number = 0;
 
   onClose: () => void = () => {};
   onSaveSelectedToGallery: (
@@ -53,12 +155,30 @@ export struct MediaViewerSheet {
   ) => void = (_c: common.UIAbilityContext, _w: AwemeWork, _idx: number[]) => {};
   onEnsureSlideCached: (work: AwemeWork, slideIndex: number) => Promise<boolean> = async () => false;
   onEnsureMusicCached: (work: AwemeWork) => Promise<string> = async () => '';
+  onRefreshWork: (work: AwemeWork) => Promise<AwemeWork | null> = async () => null;
   onExportMusic: (context: common.UIAbilityContext, work: AwemeWork) => void = () => {};
   onOpenComments: (work: AwemeWork) => void = (_w: AwemeWork) => {};
   onOpenAuthor: (work: AwemeWork) => void = (_w: AwemeWork) => {};
 
   aboutToAppear(): void {
-    this.prepareSlideIfLive(this.slideIndex);
+    this.lastWorkId = this.work.awemeId;
+    this.lastAssetCount = this.work.assets.length;
+    this.liveMuted = this.liveAutoLoop;
+    this.slideSource.setData(this.work.assets);
+    this.initVideoMetricsFromWork(this.work);
+    if (this.work.mediaType !== 'video') {
+      this.prepareSlideIfLive(this.slideIndex);
+      this.filmstripTimerId = setTimeout(() => {
+        this.filmstripTimerId = -1;
+        this.filmstripReady = true;
+      }, 240);
+      if (this.hasGalleryMusic()) {
+        this.bgmPrewarmTimerId = setTimeout(() => {
+          this.bgmPrewarmTimerId = -1;
+          void this.prepareBgm(false);
+        }, 420);
+      }
+    }
   }
 
   aboutToDisappear(): void {
@@ -66,23 +186,452 @@ export struct MediaViewerSheet {
       clearTimeout(this.livePrepTimerId);
       this.livePrepTimerId = -1;
     }
+    if (this.filmstripTimerId >= 0) {
+      clearTimeout(this.filmstripTimerId);
+      this.filmstripTimerId = -1;
+    }
+    if (this.bgmPrewarmTimerId >= 0) {
+      clearTimeout(this.bgmPrewarmTimerId);
+      this.bgmPrewarmTimerId = -1;
+    }
+    this.videoLoadSeq += 1;
+    this.livePhotoCache.clear();
+    this.releaseVideoPlayer();
     this.releaseBgmPlayer();
   }
 
   onWorkUpdated(): void {
+    if (this.work.awemeId === this.lastWorkId) {
+      if (this.work.assets.length !== this.lastAssetCount) {
+        this.lastAssetCount = this.work.assets.length;
+        this.slideSource.setData(this.work.assets);
+      }
+      return;
+    }
+    this.lastWorkId = this.work.awemeId;
+    this.lastAssetCount = this.work.assets.length;
     this.slideIndex = 0;
-    this.zoomScale = 1.0;
+    this.resetZoom(false);
+    this.resaveUnlockedSlideIdx = -1;
+    this.titleExpanded = false;
     this.isDraggingFilmstrip = false;
-    this.prepareSlideIfLive(this.slideIndex);
+    this.livePhotoCache.clear();
+    this.livePrefetching.clear();
+    this.releaseVideoPlayer();
+    this.releaseBgmPlayer();
+    this.slideSource.setData(this.work.assets);
+    this.initVideoMetricsFromWork(this.work);
+    if (this.work.mediaType === 'video') {
+      if (this.videoSurfaceId) {
+        void this.startVideoPlayback();
+      }
+    } else {
+      this.prepareSlideIfLive(this.slideIndex);
+    }
   }
+
+  onSavedTickChanged(): void {
+    this.resaveUnlockedSlideIdx = -1;
+  }
+
+  // ---------------------------------------------------------------- Video AVPlayer
+
+  private initVideoMetricsFromWork(w: AwemeWork): void {
+    this.videoPlaying = false;
+    this.videoBuffering = false;
+    this.videoFirstFrame = false;
+    this.videoCurrentMs = 0;
+    this.videoDurationMs = w.durationMs > 0 ? w.durationMs : 0;
+    this.videoSpeedIdx = 0;
+    this.videoStatusText = '';
+    this.videoFailed = false;
+    this.videoRefreshedOnce = false;
+    this.videoTriedLocalFallback = false;
+    this.videoUrlIdx = 0;
+    this.videoCandidateUrls = [];
+
+    if (w.assets.length > 0) {
+      const a = w.assets[0];
+      if (a.width > 0 && a.height > 0) {
+        this.videoNaturalW = a.width;
+        this.videoNaturalH = a.height;
+      } else {
+        this.parseResolutionHint(w.resolution);
+      }
+      if (a.durationMs > 0) {
+        this.videoDurationMs = a.durationMs;
+      }
+    } else {
+      this.parseResolutionHint(w.resolution);
+    }
+  }
+
+  private parseResolutionHint(res: string): void {
+    if (!res) {
+      this.videoNaturalW = 9;
+      this.videoNaturalH = 16;
+      return;
+    }
+    const m = res.match(/(\d+)\s*[xX×]\s*(\d+)/);
+    if (m && m[1] && m[2]) {
+      const rw = parseInt(m[1], 10);
+      const rh = parseInt(m[2], 10);
+      if (rw > 0 && rh > 0) {
+        this.videoNaturalW = rw;
+        this.videoNaturalH = rh;
+        return;
+      }
+    }
+    this.videoNaturalW = 9;
+    this.videoNaturalH = 16;
+  }
+
+  private videoFitSize(): [number, number] {
+    const sw = Math.max(120, this.stageW);
+    const sh = Math.max(120, this.stageH);
+    const vw = this.videoNaturalW > 0 ? this.videoNaturalW : 9;
+    const vh = this.videoNaturalH > 0 ? this.videoNaturalH : 16;
+    const ratio = Math.min(sw / vw, sh / vh);
+    return [Math.max(1, Math.round(vw * ratio)), Math.max(1, Math.round(vh * ratio))];
+  }
+
+  private onVideoSurfaceReady(surfaceId: string): void {
+    this.videoSurfaceId = surfaceId;
+    if (this.work.mediaType === 'video' && this.work.assets.length > 0) {
+      void this.startVideoPlayback();
+    }
+  }
+
+  private releaseVideoPlayer(): void {
+    this.videoPlaying = false;
+    if (this.videoPlayer) {
+      const p = this.videoPlayer;
+      this.videoPlayer = null;
+      try {
+        p.off('stateChange');
+        p.off('error');
+        p.off('timeUpdate');
+        p.off('durationUpdate');
+        p.off('videoSizeChange');
+        p.off('startRenderFrame');
+      } catch {
+        // ignore
+      }
+      try {
+        void p.release().catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+    if (this.videoFd >= 0) {
+      try {
+        fs.closeSync(this.videoFd);
+      } catch {
+        // ignore
+      }
+      this.videoFd = -1;
+    }
+  }
+
+  private localVideoExists(asset: MediaAssetItem): boolean {
+    if (!asset.localVideoPath) {
+      return false;
+    }
+    try {
+      return fs.accessSync(asset.localVideoPath) && fs.statSync(asset.localVideoPath).size > 32;
+    } catch {
+      return false;
+    }
+  }
+
+  private async startVideoPlayback(): Promise<void> {
+    if (!this.videoSurfaceId || this.work.assets.length === 0) {
+      return;
+    }
+    this.videoLoadSeq += 1;
+    const seq = this.videoLoadSeq;
+    this.videoFailed = false;
+    this.videoFirstFrame = false;
+    this.videoBuffering = true;
+
+    const asset = this.work.assets[0];
+    if (this.localVideoExists(asset)) {
+      this.videoStatusText = '加载本地视频…';
+      await this.launchVideoFromLocal(asset.localVideoPath, seq);
+      return;
+    }
+
+    let urls = asset.videoUrls.filter((u: string) => !isDouyinVideoUrlExpired(u));
+    // Douyin VOD links expire after ~2h. Refresh proactively instead of hitting 403.
+    if (urls.length === 0 && !this.videoRefreshedOnce) {
+      this.videoRefreshedOnce = true;
+      this.videoStatusText = '视频链接已过期，正在刷新…';
+      const refreshed = await this.onRefreshWork(this.work);
+      if (seq !== this.videoLoadSeq) {
+        return;
+      }
+      if (refreshed && refreshed.assets.length > 0 && refreshed.assets[0].videoUrls.length > 0) {
+        urls = refreshed.assets[0].videoUrls.slice();
+      }
+    }
+
+    if (urls.length === 0) {
+      this.videoBuffering = false;
+      this.videoFailed = true;
+      this.videoStatusText = '未获取到可播放的视频地址';
+      return;
+    }
+
+    this.videoCandidateUrls = urls;
+    this.videoUrlIdx = 0;
+    this.videoStatusText = '缓冲视频中…';
+    await this.launchVideoFromRemote(urls[0], seq);
+  }
+
+  private attachVideoListeners(player: media.AVPlayer, seq: number, isRemote: boolean): void {
+    player.on('stateChange', (state: media.AVPlayerState) => {
+      if (this.videoPlayer !== player || seq !== this.videoLoadSeq) {
+        return;
+      }
+      if (state === 'initialized') {
+        if (this.videoSurfaceId) {
+          player.surfaceId = this.videoSurfaceId;
+        }
+        void player.prepare().catch(() => {});
+      } else if (state === 'prepared') {
+        player.loop = true;
+        if (this.videoMuted) {
+          player.setVolume(0);
+        }
+        if (this.videoSpeedIdx > 0 && this.videoSpeedIdx < SPEED_ENUMS.length) {
+          try {
+            player.setSpeed(SPEED_ENUMS[this.videoSpeedIdx]);
+          } catch {
+            // ignore
+          }
+        }
+        if (player.duration > 0) {
+          this.videoDurationMs = player.duration;
+        }
+        void player.play().catch(() => {});
+      } else if (state === 'playing') {
+        this.videoPlaying = true;
+        this.videoBuffering = false;
+        this.videoFailed = false;
+        this.videoStatusText = '';
+      } else if (state === 'paused' || state === 'stopped') {
+        this.videoPlaying = false;
+      } else if (state === 'error') {
+        this.videoPlaying = false;
+        void this.handleVideoPlaybackError(seq, isRemote);
+      }
+    });
+
+    player.on('startRenderFrame', () => {
+      if (this.videoPlayer !== player || seq !== this.videoLoadSeq) {
+        return;
+      }
+      this.videoFirstFrame = true;
+      this.videoBuffering = false;
+      this.videoStatusText = '';
+    });
+
+    player.on('videoSizeChange', (w: number, h: number) => {
+      if (this.videoPlayer !== player || seq !== this.videoLoadSeq) {
+        return;
+      }
+      if (w > 0 && h > 0) {
+        this.videoNaturalW = w;
+        this.videoNaturalH = h;
+      }
+    });
+
+    player.on('durationUpdate', (dur: number) => {
+      if (this.videoPlayer !== player || seq !== this.videoLoadSeq) {
+        return;
+      }
+      if (dur > 0) {
+        this.videoDurationMs = dur;
+      }
+    });
+
+    player.on('timeUpdate', (ms: number) => {
+      if (this.videoPlayer !== player || seq !== this.videoLoadSeq || this.isSeekingVideo) {
+        return;
+      }
+      this.videoCurrentMs = ms;
+    });
+
+    player.on('error', (err) => {
+      hilog.warn(0x0000, 'DouyinMedia', 'AVPlayer error code=%{public}d msg=%{public}s', err.code, err.message);
+      if (this.videoPlayer !== player || seq !== this.videoLoadSeq) {
+        return;
+      }
+      void this.handleVideoPlaybackError(seq, isRemote);
+    });
+  }
+
+  private async launchVideoFromLocal(localPath: string, seq: number): Promise<void> {
+    this.releaseVideoPlayer();
+    if (seq !== this.videoLoadSeq) {
+      return;
+    }
+    try {
+      const file = fs.openSync(localPath, fs.OpenMode.READ_ONLY);
+      this.videoFd = file.fd;
+      const stat = fs.statSync(localPath);
+      const player = await media.createAVPlayer();
+      if (seq !== this.videoLoadSeq) {
+        void player.release().catch(() => {});
+        return;
+      }
+      this.videoPlayer = player;
+      this.attachVideoListeners(player, seq, false);
+      player.fdSrc = { fd: file.fd, offset: 0, length: stat.size };
+    } catch (err) {
+      hilog.warn(0x0000, 'DouyinMedia', 'launchVideoFromLocal failed: %{public}s', String(err));
+      this.releaseVideoPlayer();
+      this.videoBuffering = false;
+      this.videoFailed = true;
+      this.videoStatusText = '本地视频加载失败';
+    }
+  }
+
+  private async launchVideoFromRemote(url: string, seq: number): Promise<void> {
+    this.releaseVideoPlayer();
+    if (seq !== this.videoLoadSeq) {
+      return;
+    }
+    try {
+      const player = await media.createAVPlayer();
+      if (seq !== this.videoLoadSeq) {
+        void player.release().catch(() => {});
+        return;
+      }
+      this.videoPlayer = player;
+      this.attachVideoListeners(player, seq, true);
+      const headers: Record<string, string> = {
+        'Referer': 'https://www.douyin.com/',
+        'User-Agent': VIDEO_UA,
+      };
+      const source = media.createMediaSourceWithUrl(url, headers);
+      const strategy: media.PlaybackStrategy = { preferredBufferDuration: 10 };
+      await player.setMediaSource(source, strategy);
+    } catch (err) {
+      hilog.warn(0x0000, 'DouyinMedia', 'setMediaSource failed: %{public}s', String(err));
+      await this.handleVideoPlaybackError(seq, true);
+    }
+  }
+
+  private async handleVideoPlaybackError(seq: number, isRemote: boolean): Promise<void> {
+    if (seq !== this.videoLoadSeq) {
+      return;
+    }
+    this.releaseVideoPlayer();
+    if (!isRemote) {
+      this.videoBuffering = false;
+      this.videoFailed = true;
+      this.videoStatusText = '视频解码失败，请重试';
+      return;
+    }
+
+    // Step 1: try next mirror URL
+    this.videoUrlIdx += 1;
+    if (this.videoUrlIdx < this.videoCandidateUrls.length) {
+      this.videoStatusText = '切换备用线路…';
+      await this.launchVideoFromRemote(this.videoCandidateUrls[this.videoUrlIdx], seq);
+      return;
+    }
+
+    // Step 2: refresh work detail once (handles expired CDN tokens)
+    if (!this.videoRefreshedOnce) {
+      this.videoRefreshedOnce = true;
+      this.videoStatusText = '正在刷新视频地址…';
+      const refreshed = await this.onRefreshWork(this.work);
+      if (seq !== this.videoLoadSeq) {
+        return;
+      }
+      if (refreshed && refreshed.assets.length > 0 && refreshed.assets[0].videoUrls.length > 0) {
+        this.videoCandidateUrls = refreshed.assets[0].videoUrls.slice();
+        this.videoUrlIdx = 0;
+        this.videoStatusText = '正在缓冲新地址…';
+        await this.launchVideoFromRemote(this.videoCandidateUrls[0], seq);
+        return;
+      }
+    }
+
+    // Step 3: download to sandbox once and play locally
+    if (!this.videoTriedLocalFallback) {
+      this.videoTriedLocalFallback = true;
+      this.videoStatusText = '正在缓存到本地播放…';
+      const cached = await this.onEnsureSlideCached(this.work, 0);
+      if (seq !== this.videoLoadSeq) {
+        return;
+      }
+      if (cached && this.work.assets.length > 0 && this.localVideoExists(this.work.assets[0])) {
+        await this.launchVideoFromLocal(this.work.assets[0].localVideoPath, seq);
+        return;
+      }
+    }
+
+    this.videoBuffering = false;
+    this.videoFailed = true;
+    this.videoStatusText = '视频加载失败，点此重试';
+  }
+
+  private toggleVideoPlay(): void {
+    const p = this.videoPlayer;
+    if (!p) {
+      void this.startVideoPlayback();
+      return;
+    }
+    try {
+      if (this.videoPlaying) {
+        void p.pause().catch(() => {});
+        this.videoPlaying = false;
+      } else {
+        void p.play().catch(() => {});
+        this.videoPlaying = true;
+      }
+    } catch {
+      void this.startVideoPlayback();
+    }
+  }
+
+  private toggleVideoMute(): void {
+    this.videoMuted = !this.videoMuted;
+    if (this.videoPlayer) {
+      try {
+        this.videoPlayer.setVolume(this.videoMuted ? 0 : 1);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private cycleVideoSpeed(): void {
+    this.videoSpeedIdx = (this.videoSpeedIdx + 1) % SPEED_STEPS.length;
+    if (this.videoPlayer) {
+      try {
+        this.videoPlayer.setSpeed(SPEED_ENUMS[this.videoSpeedIdx]);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- BGM
 
   private releaseBgmPlayer(): void {
     this.bgmPlaying = false;
+    this.bgmLoading = false;
+    this.bgmPrepared = false;
+    this.bgmPendingPlay = false;
     if (this.bgmPlayer) {
       const player = this.bgmPlayer;
       this.bgmPlayer = null;
       try {
-        void player.stop().catch(() => {});
+        player.off('stateChange');
       } catch {
         // ignore
       }
@@ -102,94 +651,142 @@ export struct MediaViewerSheet {
     }
   }
 
-  private async toggleBgmPlayback(): Promise<void> {
-    if (this.bgmLoading) {
-      return;
+  private localMusicExists(): boolean {
+    const p = this.work.localMusicPath || '';
+    if (!p) {
+      return false;
     }
-    if (this.bgmPlayer && this.bgmPlaying) {
-      try {
-        await this.bgmPlayer.pause();
-        this.bgmPlaying = false;
-      } catch {
-        this.releaseBgmPlayer();
-      }
-      return;
-    }
-    if (this.bgmPlayer && !this.bgmPlaying) {
-      try {
-        await this.bgmPlayer.play();
-        this.bgmPlaying = true;
-        return;
-      } catch {
-        this.releaseBgmPlayer();
-      }
-    }
-
-    this.bgmLoading = true;
     try {
-      const musicPath = await this.onEnsureMusicCached(this.work);
-      if (!musicPath) {
-        return;
+      return fs.accessSync(p);
+    } catch {
+      return false;
+    }
+  }
+
+  private async prepareBgm(playWhenReady: boolean, forceLocalPath: string = ''): Promise<void> {
+    if (this.bgmPlayer) {
+      if (playWhenReady) {
+        this.bgmPendingPlay = true;
       }
-      this.releaseBgmPlayer();
-      const file = fs.openSync(musicPath, fs.OpenMode.READ_ONLY);
-      this.bgmFd = file.fd;
-      const stat = fs.statSync(musicPath);
+      return;
+    }
+    this.bgmPendingPlay = playWhenReady;
+    if (playWhenReady) {
+      this.bgmLoading = true;
+    }
+    try {
       const player = await media.createAVPlayer();
       this.bgmPlayer = player;
       player.on('stateChange', (state: media.AVPlayerState) => {
+        if (this.bgmPlayer !== player) {
+          return;
+        }
         if (state === 'initialized') {
-          void player.prepare();
+          void player.prepare().catch(() => {});
         } else if (state === 'prepared') {
           player.loop = true;
-          void player.play();
+          this.bgmPrepared = true;
+          if (this.bgmPendingPlay) {
+            this.bgmPendingPlay = false;
+            void player.play().catch(() => {});
+          } else {
+            this.bgmLoading = false;
+          }
+        } else if (state === 'playing') {
           this.bgmPlaying = true;
           this.bgmLoading = false;
-        } else if (state === 'completed') {
+        } else if (state === 'paused' || state === 'stopped' || state === 'completed') {
           this.bgmPlaying = false;
-        } else if (state === 'error' || state === 'released') {
-          this.bgmPlaying = false;
-          this.bgmLoading = false;
+        } else if (state === 'error') {
+          const wantedPlay = this.bgmPendingPlay || this.bgmLoading;
+          this.releaseBgmPlayer();
+          if (!this.bgmTriedLocalFallback) {
+            this.bgmTriedLocalFallback = true;
+            void this.fallbackToDownloadedBgm(wantedPlay);
+          }
         }
       });
-      player.fdSrc = { fd: file.fd, offset: 0, length: stat.size };
+      player.on('error', () => {
+        // handled via stateChange('error')
+      });
+
+      const localPath = forceLocalPath || (this.localMusicExists() ? this.work.localMusicPath : '');
+      if (localPath) {
+        const file = fs.openSync(localPath, fs.OpenMode.READ_ONLY);
+        this.bgmFd = file.fd;
+        const stat = fs.statSync(localPath);
+        player.fdSrc = { fd: file.fd, offset: 0, length: stat.size };
+      } else if (this.work.musicUrls.length > 0) {
+        player.url = this.work.musicUrls[0];
+      } else {
+        this.releaseBgmPlayer();
+        if (playWhenReady) {
+          void this.fallbackToDownloadedBgm(true);
+        }
+      }
     } catch {
-      this.bgmLoading = false;
       this.releaseBgmPlayer();
+      if (playWhenReady && !this.bgmTriedLocalFallback) {
+        this.bgmTriedLocalFallback = true;
+        void this.fallbackToDownloadedBgm(true);
+      }
     }
   }
 
-  private resolveVideoSrc(asset: MediaAssetItem): string {
-    if (asset.localVideoPath) {
-      return fileUri.getUriFromPath(asset.localVideoPath);
+  private async fallbackToDownloadedBgm(playWhenReady: boolean): Promise<void> {
+    if (playWhenReady) {
+      this.bgmLoading = true;
     }
-    if (asset.videoUrls.length > 0) {
-      return asset.videoUrls[0];
+    try {
+      const path = await this.onEnsureMusicCached(this.work);
+      if (path) {
+        await this.prepareBgm(playWhenReady, path);
+        return;
+      }
+    } catch {
+      // ignore
     }
-    return '';
+    this.bgmLoading = false;
   }
+
+  private async toggleBgmPlayback(): Promise<void> {
+    const player = this.bgmPlayer;
+    if (player && this.bgmPrepared) {
+      try {
+        if (this.bgmPlaying) {
+          await player.pause();
+          this.bgmPlaying = false;
+        } else {
+          await player.play();
+        }
+      } catch {
+        this.releaseBgmPlayer();
+      }
+      return;
+    }
+    if (player) {
+      this.bgmPendingPlay = true;
+      this.bgmLoading = true;
+      return;
+    }
+    await this.prepareBgm(true);
+  }
+
+  // ---------------------------------------------------------------- sources
 
   private resolveImageSrc(asset: MediaAssetItem): string {
     if (asset.localImagePath) {
       return fileUri.getUriFromPath(asset.localImagePath);
     }
-    if (asset.imageUrls.length > 0) {
-      return asset.imageUrls[0];
+    const clean = cleanImageUrl(asset);
+    if (clean) {
+      return clean;
     }
-    return asset.thumbUrl || this.work.coverUrl;
+    return this.work.coverUrl;
   }
 
   private resolveThumbSrc(asset: MediaAssetItem): string {
-    if (asset.localImagePath) {
-      return fileUri.getUriFromPath(asset.localImagePath);
-    }
-    if (asset.thumbUrl) {
-      return asset.thumbUrl;
-    }
-    if (asset.imageUrls.length > 0) {
-      return asset.imageUrls[asset.imageUrls.length - 1];
-    }
-    return this.work.coverUrl;
+    return this.resolveImageSrc(asset);
   }
 
   private currentSlideAsset(): MediaAssetItem | null {
@@ -210,8 +807,23 @@ export struct MediaViewerSheet {
     return cnt;
   }
 
+  private unsavedIndices(): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < this.work.assets.length; i++) {
+      if (!this.isSlideSaved(i)) {
+        out.push(i);
+      }
+    }
+    return out;
+  }
+
+  private currentTargetIndex(): number {
+    return this.work.mediaType === 'video' ? 0 : this.slideIndex;
+  }
+
   private isSlideSaved(idx: number): boolean {
-    if (idx < 0 || idx >= this.work.assets.length) {
+    const _tick = this.savedUpdateTick;
+    if (_tick < 0 || idx < 0 || idx >= this.work.assets.length) {
       return false;
     }
     if (this.work.assets[idx].savedToGallery) {
@@ -219,6 +831,8 @@ export struct MediaViewerSheet {
     }
     return Array.isArray(this.work.savedAssetIndices) && this.work.savedAssetIndices.indexOf(idx) >= 0;
   }
+
+  // ---------------------------------------------------------------- live photo
 
   private prepareSlideIfLive(idx: number): void {
     if (this.livePrepTimerId >= 0) {
@@ -238,13 +852,77 @@ export struct MediaViewerSheet {
     if (this.loadedLiveSlideIdx === idx && this.activeMovingPhoto !== undefined) {
       return;
     }
+    const cachedMp = this.livePhotoCache.get(idx);
+    if (cachedMp !== undefined) {
+      this.activeMovingPhoto = cachedMp;
+      this.loadedLiveSlideIdx = idx;
+      this.livePlaying = false;
+      this.prefetchNeighborLive(idx);
+      return;
+    }
+    this.activeMovingPhoto = undefined;
+    this.loadedLiveSlideIdx = -1;
+    this.livePlaying = false;
     const targetIdx = idx;
     this.livePrepTimerId = setTimeout(() => {
       this.livePrepTimerId = -1;
       if (this.slideIndex === targetIdx) {
         void this.loadMovingPhotoForSlide(targetIdx);
       }
-    }, 220);
+    }, 90);
+  }
+
+  private rememberLivePhoto(idx: number, mp: photoAccessHelper.MovingPhoto): void {
+    if (this.livePhotoCache.size >= LIVE_CACHE_LIMIT && !this.livePhotoCache.has(idx)) {
+      let farthest = -1;
+      let farthestDist = -1;
+      this.livePhotoCache.forEach((_v: photoAccessHelper.MovingPhoto, k: number) => {
+        const d = Math.abs(k - this.slideIndex);
+        if (d > farthestDist) {
+          farthestDist = d;
+          farthest = k;
+        }
+      });
+      if (farthest >= 0) {
+        this.livePhotoCache.delete(farthest);
+      }
+    }
+    this.livePhotoCache.set(idx, mp);
+  }
+
+  private async buildMovingPhoto(idx: number): Promise<photoAccessHelper.MovingPhoto | undefined> {
+    const asset = this.work.assets[idx];
+    if (!asset || asset.kind !== 'live_photo') {
+      return undefined;
+    }
+    let hasLocal = false;
+    try {
+      hasLocal = asset.localImagePath.length > 0 && fs.accessSync(asset.localImagePath);
+    } catch {
+      hasLocal = false;
+    }
+    if (!hasLocal) {
+      await this.onEnsureSlideCached(this.work, idx);
+    }
+    const updatedAsset = this.work.assets[idx];
+    if (!updatedAsset || !updatedAsset.localImagePath || !this.cacheDir) {
+      return undefined;
+    }
+    const pair = await MediaDownloadService.getInstance().extractLiveSlideForViewer(
+      updatedAsset.localImagePath,
+      updatedAsset.localVideoPath,
+      this.cacheDir,
+      `${this.work.awemeId}_${idx}`
+    );
+    if (!pair[0] || !pair[1]) {
+      return undefined;
+    }
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    return await photoAccessHelper.MediaAssetManager.loadMovingPhoto(
+      ctx,
+      fileUri.getUriFromPath(pair[0]),
+      fileUri.getUriFromPath(pair[1])
+    );
   }
 
   private async loadMovingPhotoForSlide(idx: number): Promise<void> {
@@ -256,41 +934,14 @@ export struct MediaViewerSheet {
     this.livePlaying = false;
 
     try {
-      const asset = this.work.assets[idx];
-      let hasLocal = false;
-      try {
-        hasLocal = asset.localImagePath.length > 0 && fs.accessSync(asset.localImagePath);
-      } catch {
-        hasLocal = false;
+      const mp = await this.buildMovingPhoto(idx);
+      if (mp !== undefined) {
+        this.rememberLivePhoto(idx, mp);
       }
-      if (!hasLocal) {
-        await this.onEnsureSlideCached(this.work, idx);
-      }
-      if (seq !== this.liveReqSeq || this.slideIndex !== idx) {
-        return;
-      }
-      const updatedAsset = this.work.assets[idx];
-      if (!updatedAsset.localImagePath || !this.cacheDir) {
-        return;
-      }
-      const pair = MediaDownloadService.getInstance().extractLiveSlideForViewer(
-        updatedAsset.localImagePath,
-        updatedAsset.localVideoPath,
-        this.cacheDir,
-        `${this.work.awemeId}_${idx}`
-      );
-      if (!pair[0] || !pair[1]) {
-        return;
-      }
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const mp = await photoAccessHelper.MediaAssetManager.loadMovingPhoto(
-        ctx,
-        fileUri.getUriFromPath(pair[0]),
-        fileUri.getUriFromPath(pair[1])
-      );
-      if (seq === this.liveReqSeq && this.slideIndex === idx) {
+      if (mp !== undefined && seq === this.liveReqSeq && this.slideIndex === idx) {
         this.activeMovingPhoto = mp;
         this.loadedLiveSlideIdx = idx;
+        this.prefetchNeighborLive(idx);
       }
     } catch {
       // keep static still fallback
@@ -301,21 +952,162 @@ export struct MediaViewerSheet {
     }
   }
 
+  private prefetchNeighborLive(idx: number): void {
+    const next = idx + 1;
+    if (next >= this.work.assets.length || this.work.assets[next].kind !== 'live_photo') {
+      return;
+    }
+    if (this.livePhotoCache.has(next) || this.livePrefetching.has(next)) {
+      return;
+    }
+    this.livePrefetching.add(next);
+    const workId = this.work.awemeId;
+    this.buildMovingPhoto(next).then((mp: photoAccessHelper.MovingPhoto | undefined) => {
+      if (mp !== undefined && this.work.awemeId === workId) {
+        this.rememberLivePhoto(next, mp);
+        if (this.slideIndex === next && this.loadedLiveSlideIdx !== next) {
+          this.activeMovingPhoto = mp;
+          this.loadedLiveSlideIdx = next;
+        }
+      }
+    }).catch(() => {
+      // ignore
+    }).finally(() => {
+      this.livePrefetching.delete(next);
+    });
+  }
+
+  // ---------------------------------------------------------------- zoom & pan
+
+  private resetZoom(animated: boolean): void {
+    if (this.zoomScale === 1 && this.panX === 0 && this.panY === 0) {
+      return;
+    }
+    if (animated) {
+      this.getUIContext().animateTo({ duration: 260, curve: curves.springMotion(0.35, 0.92) }, () => {
+        this.zoomScale = 1;
+        this.panX = 0;
+        this.panY = 0;
+      });
+    } else {
+      this.zoomScale = 1;
+      this.panX = 0;
+      this.panY = 0;
+    }
+  }
+
+  private contentSize(): number[] {
+    const asset = this.currentSlideAsset();
+    let cw = this.stageW;
+    let ch = this.stageH;
+    if (asset && asset.width > 0 && asset.height > 0) {
+      const ar = asset.width / asset.height;
+      if (this.stageW / this.stageH > ar) {
+        cw = this.stageH * ar;
+      } else {
+        ch = this.stageW / ar;
+      }
+    }
+    return [cw, ch];
+  }
+
+  private clampPanX(x: number, scale: number): number {
+    const cw = this.contentSize()[0];
+    const maxX = Math.max(0, (cw * scale - this.stageW) / 2);
+    return Math.max(-maxX, Math.min(maxX, x));
+  }
+
+  private clampPanY(y: number, scale: number): number {
+    const ch = this.contentSize()[1];
+    const maxY = Math.max(0, (ch * scale - this.stageH) / 2);
+    return Math.max(-maxY, Math.min(maxY, y));
+  }
+
+  private handleDoubleTap(localX: number, localY: number): void {
+    if (this.zoomScale > 1.01) {
+      this.resetZoom(true);
+      return;
+    }
+    const target = DOUBLE_TAP_ZOOM;
+    const nx = this.clampPanX((this.stageW / 2 - localX) * (target - 1), target);
+    const ny = this.clampPanY((this.stageH / 2 - localY) * (target - 1), target);
+    this.getUIContext().animateTo({ duration: 280, curve: curves.springMotion(0.35, 0.9) }, () => {
+      this.zoomScale = target;
+      this.panX = nx;
+      this.panY = ny;
+    });
+  }
+
+  private zoomGesture(): GestureType {
+    return GestureGroup(
+      GestureMode.Parallel,
+      PinchGesture({ fingers: 2 })
+        .onActionStart(() => {
+          this.baseScale = this.zoomScale;
+          this.basePanX = this.panX;
+          this.basePanY = this.panY;
+        })
+        .onActionUpdate((event: GestureEvent) => {
+          const next = Math.max(0.8, Math.min(MAX_ZOOM, this.baseScale * event.scale));
+          const ratio = this.baseScale > 0 ? next / this.baseScale : 1;
+          this.zoomScale = next;
+          this.panX = this.clampPanX(this.basePanX * ratio, next);
+          this.panY = this.clampPanY(this.basePanY * ratio, next);
+        })
+        .onActionEnd(() => {
+          if (this.zoomScale < 1.02) {
+            this.resetZoom(true);
+          }
+        }),
+      PanGesture({ fingers: 1, distance: 2 })
+        .onActionStart(() => {
+          this.basePanX = this.panX;
+          this.basePanY = this.panY;
+        })
+        .onActionUpdate((event: GestureEvent) => {
+          this.panX = this.clampPanX(this.basePanX + event.offsetX, this.zoomScale);
+          this.panY = this.clampPanY(this.basePanY + event.offsetY, this.zoomScale);
+        }),
+      GestureGroup(
+        GestureMode.Exclusive,
+        TapGesture({ count: 2 })
+          .onAction((event: GestureEvent) => {
+            const f = event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+            this.handleDoubleTap(f ? f.localX : this.stageW / 2, f ? f.localY : this.stageH / 2);
+          }),
+        TapGesture({ count: 1 })
+          .onAction(() => {
+            this.toggleChrome();
+          })
+      )
+    );
+  }
+
+  // ---------------------------------------------------------------- chrome & theme tokens
+
   private toggleChrome(): void {
-    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, () => {
       this.chromeVisible = !this.chromeVisible;
     });
   }
 
+  private onSlideChanged(index: number): void {
+    this.slideIndex = index;
+    this.resetZoom(false);
+    this.resaveUnlockedSlideIdx = -1;
+  }
+
   private openSelectSheet(): void {
-    const next: number[] = [];
-    for (let i = 0; i < this.work.assets.length; i++) {
-      if (!this.isSlideSaved(i)) {
-        next.push(i);
-      }
-    }
-    this.selectedSlideIndices = next;
-    this.showSelectSheet = true;
+    this.selectedSlideIndices = [];
+    this.getUIContext().animateTo({ duration: 300, curve: curves.springMotion(0.4, 0.9) }, () => {
+      this.showSelectSheet = true;
+    });
+  }
+
+  private closeSelectSheet(): void {
+    this.getUIContext().animateTo({ duration: 240, curve: Curve.FastOutSlowIn }, () => {
+      this.showSelectSheet = false;
+    });
   }
 
   private toggleSlideSelect(idx: number): void {
@@ -352,625 +1144,1032 @@ export struct MediaViewerSheet {
       ((this.work.musicUrls?.length ?? 0) > 0 || (this.work.localMusicPath?.length ?? 0) > 0);
   }
 
+  private lightTheme(): boolean {
+    if (this.viewerTheme === 'light') {
+      return true;
+    }
+    if (this.viewerTheme === 'dark') {
+      return false;
+    }
+    return !this.isDarkMode;
+  }
+
   private useLightSurface(): boolean {
-    return !this.isDarkMode && this.chromeVisible && this.work.mediaType !== 'video';
+    return this.chromeVisible && this.lightTheme();
+  }
+
+  private fg(): string {
+    return this.useLightSurface() ? '#111827' : '#FFFFFF';
+  }
+
+  private fgSecondary(): string {
+    return this.useLightSurface() ? '#4B5563' : '#D1D5DB';
+  }
+
+  private barBg(): string {
+    return this.useLightSurface() ? '#F9FAFB' : '#121318';
+  }
+
+  private barDivider(): string {
+    return this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.08)';
+  }
+
+  /** Unified pill background shared by both top bar and bottom bar controls. */
+  private pillBg(): string {
+    return this.useLightSurface() ? '#EBECEF' : '#262830';
+  }
+
+  /** Opaque equivalent for SecurityComponent SaveButton (matches pillBg identically and guarantees contrast). */
+  private saveBtnBg(): string {
+    return this.lightTheme() ? '#EBECEF' : '#262830';
+  }
+
+  private saveBtnFg(): string {
+    return this.lightTheme() ? '#111827' : '#FFFFFF';
+  }
+
+  private titleLooksLong(): boolean {
+    const t = this.work.title || '';
+    return t.length > 36 || t.indexOf('\n') >= 0;
+  }
+
+  // ---------------------------------------------------------------- builders
+
+  @Builder
+  imageSlide(asset: MediaAssetItem, _idx: number) {
+    Stack() {
+      Image(this.resolveThumbSrc(asset))
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Contain)
+        .sourceSize(thumbSourceSize(asset))
+        .interpolation(ImageInterpolation.Medium)
+        .draggable(false)
+
+      Image(this.resolveImageSrc(asset))
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Contain)
+        .sourceSize(viewerSourceSize(asset))
+        .interpolation(ImageInterpolation.High)
+        .draggable(false)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  videoStage() {
+    Stack({ alignContent: Alignment.Center }) {
+      // Exact aspect-ratio fitted container: the surrounding area is pure white/black canvas,
+      // eliminating the ugly black letterbox bars produced by the default full-screen Video surface.
+      Stack({ alignContent: Alignment.Center }) {
+        XComponent({
+          type: XComponentType.SURFACE,
+          controller: this.videoSurfaceController,
+        })
+          .width('100%')
+          .height('100%')
+
+        // Keep cover visible over the surface until the first decoded video frame paints
+        if (!this.videoFirstFrame && this.work.coverUrl) {
+          Image(this.work.coverUrl)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Cover)
+            .draggable(false)
+        }
+
+        // Loading / error overlay inside video frame
+        if (this.videoBuffering || this.videoFailed) {
+          Row({ space: 8 }) {
+            if (this.videoBuffering) {
+              LoadingProgress()
+                .width(16)
+                .height(16)
+                .color(Color.White)
+            } else {
+              SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                .fontSize(15)
+                .fontColor([Color.White])
+            }
+            Text(this.videoStatusText || (this.videoFailed ? '点此重试' : '缓冲中…'))
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+          }
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .backgroundColor('rgba(17,24,39,0.72)')
+          .borderRadius(18)
+          .onClick(() => {
+            if (this.videoFailed) {
+              this.videoRefreshedOnce = false;
+              this.videoTriedLocalFallback = false;
+              void this.startVideoPlayback();
+            }
+          })
+        } else if (!this.videoPlaying && this.videoFirstFrame) {
+          // Subtle center play button when paused
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.play_fill'))
+              .fontSize(24)
+              .fontColor([Color.White])
+          }
+          .width(56)
+          .height(56)
+          .backgroundColor('rgba(17,24,39,0.58)')
+          .onClick(() => {
+            this.toggleVideoPlay();
+          })
+        }
+      }
+      .width(this.videoFitSize()[0])
+      .height(this.videoFitSize()[1])
+      .clip(true)
+    }
+    .width('100%')
+    .height('100%')
+    .gesture(
+      GestureGroup(
+        GestureMode.Exclusive,
+        TapGesture({ count: 2 })
+          .onAction(() => {
+            this.toggleVideoPlay();
+          }),
+        TapGesture({ count: 1 })
+          .onAction(() => {
+            this.toggleChrome();
+          })
+      )
+    )
+  }
+
+  @Builder
+  liveBadge() {
+    Row({ space: 6 }) {
+      Row({ space: 5 }) {
+        if (this.loadingLiveSlideIdx === this.slideIndex) {
+          LoadingProgress()
+            .width(14)
+            .height(14)
+            .color(this.fg())
+        } else {
+          SymbolGlyph($r('sys.symbol.livephoto'))
+            .fontSize(14)
+            .fontColor([this.livePlaying ? '#F59E0B' : this.fg()])
+        }
+        Text('实况')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.livePlaying ? '#F59E0B' : this.fg())
+      }
+      .height(30)
+      .padding({ left: 10, right: 10 })
+      .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.90)' : 'rgba(28,28,30,0.72)')
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
+      .borderRadius(15)
+      .onClick(() => {
+        if (this.loadedLiveSlideIdx === this.slideIndex && this.activeMovingPhoto !== undefined) {
+          if (this.livePlaying) {
+            this.movingPhotoController.stopPlayback();
+            this.livePlaying = false;
+          } else {
+            this.movingPhotoController.startPlayback();
+          }
+        } else {
+          void this.loadMovingPhotoForSlide(this.slideIndex);
+        }
+      })
+
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(
+          this.liveMuted ? $r('sys.symbol.speaker_slash_fill') : $r('sys.symbol.speaker_wave_2_fill')
+        )
+          .fontSize(13)
+          .fontColor([this.fg()])
+      }
+      .width(30)
+      .height(30)
+      .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.90)' : 'rgba(28,28,30,0.72)')
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
+      .onClick(() => {
+        this.liveMuted = !this.liveMuted;
+      })
+    }
+    .padding({ left: 14, top: 10 })
+  }
+
+  @Builder
+  topChrome() {
+    Column({ space: 6 }) {
+      Row({ space: 10 }) {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([this.fg()])
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(this.pillBg())
+        .onClick(() => {
+          this.onClose();
+        })
+
+        Row({ space: 6 }) {
+          if (this.work.authorAvatarUrl) {
+            Image(this.work.authorAvatarUrl)
+              .width(24)
+              .height(24)
+              .borderRadius(12)
+              .objectFit(ImageFit.Cover)
+              .autoResize(true)
+              .draggable(false)
+          } else {
+            SymbolGlyph($r('sys.symbol.person_crop_circle_fill_1'))
+              .fontSize(22)
+              .fontColor([this.useLightSurface() ? '#4B5563' : '#E5E7EB'])
+          }
+          Text(this.work.authorName || '作者主页')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.fg())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 130 })
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(12)
+            .fontColor([this.useLightSurface() ? '#6B7280' : '#D1D5DB'])
+        }
+        .height(34)
+        .padding({ left: 6, right: 10 })
+        .backgroundColor(this.pillBg())
+        .borderRadius(17)
+        .onClick(() => {
+          this.onOpenAuthor(this.work);
+        })
+
+        Blank()
+
+        if (this.work.mediaType === 'gallery' && this.work.assets.length > 1) {
+          Text(`${this.slideIndex + 1}/${this.work.assets.length}`)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.fg())
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .backgroundColor(this.pillBg())
+            .borderRadius(14)
+        }
+
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.message'))
+              .fontSize(13)
+              .fontColor([this.fg()])
+            Text(this.work.commentCount > 0 ? formatCompactCount(this.work.commentCount) : '评论')
+              .fontSize(12)
+              .fontColor(this.fg())
+          }
+          .padding({ left: 10, right: 10 })
+        }
+        .height(34)
+        .backgroundColor(this.pillBg())
+        .onClick(() => {
+          this.onOpenComments(this.work);
+        })
+      }
+      .width('100%')
+
+      if (this.work.title) {
+        if (!this.titleExpanded) {
+          Row({ space: 4 }) {
+            Text(this.work.title)
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(this.fgSecondary())
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            if (this.titleLooksLong()) {
+              Text('展开')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.useLightSurface() ? '#0A59F7' : '#7FB0FF')
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
+          .onClick(() => {
+            this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, () => {
+              this.titleExpanded = true;
+            });
+          })
+        } else {
+          Column({ space: 6 }) {
+            Scroll() {
+              Text(this.work.title)
+                .fontSize(13)
+                .lineHeight(20)
+                .fontColor(this.fg())
+                .copyOption(CopyOptions.LocalDevice)
+                .width('100%')
+            }
+            .width('100%')
+            .constraintSize({ maxHeight: 240 })
+            .scrollBar(BarState.Auto)
+            .edgeEffect(EdgeEffect.Spring)
+            .align(Alignment.TopStart)
+
+            Row({ space: 10 }) {
+              if (this.work.publishTime) {
+                Text(this.work.publishTime)
+                  .fontSize(11)
+                  .fontColor(this.fgSecondary())
+              }
+              Blank()
+              Text('长按可复制')
+                .fontSize(11)
+                .fontColor(this.fgSecondary())
+              Text('收起')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.useLightSurface() ? '#0A59F7' : '#7FB0FF')
+                .onClick(() => {
+                  this.getUIContext().animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, () => {
+                    this.titleExpanded = false;
+                  });
+                })
+            }
+            .width('100%')
+          }
+          .width('100%')
+        }
+      }
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: this.topSafeHeight + 8, bottom: 10 })
+    .backgroundColor(this.barBg())
+    .border({
+      width: { bottom: 0.5 },
+      color: this.barDivider(),
+    })
+  }
+
+  @Builder
+  filmstrip() {
+    List({ space: 6, scroller: this.thumbScroller, initialIndex: this.slideIndex }) {
+      LazyForEach(this.slideSource, (asset: MediaAssetItem, idx: number) => {
+        ListItem() {
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            Image(this.resolveThumbSrc(asset))
+              .width(44)
+              .height(44)
+              .sourceSize(thumbSourceSize(asset))
+              .autoResize(true)
+              .interpolation(ImageInterpolation.Low)
+              .objectFit(ImageFit.Cover)
+              .draggable(false)
+              .borderRadius(8)
+              .border({
+                width: idx === this.slideIndex ? 2 : 0,
+                color: this.useLightSurface() ? '#111827' : Color.White,
+              })
+              .opacity(idx === this.slideIndex ? 1.0 : 0.62)
+              .scale({
+                x: idx === this.slideIndex ? 1.08 : 0.9,
+                y: idx === this.slideIndex ? 1.08 : 0.9,
+              })
+              .animation({ duration: 120, curve: Curve.EaseOut })
+              .onClick(() => {
+                this.isDraggingFilmstrip = false;
+                this.onSlideChanged(idx);
+                this.swiperController.changeIndex(idx, false);
+                this.thumbScroller.scrollToIndex(idx, true, ScrollAlign.CENTER);
+                this.prepareSlideIfLive(idx);
+              })
+
+            if (this.isSlideSaved(idx)) {
+              SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                .fontSize(13)
+                .fontColor(['#10B981'])
+                .margin(2)
+            }
+          }
+          .width(44)
+          .height(48)
+        }
+      }, (asset: MediaAssetItem, idx: number) => `thumb_${this.work.awemeId}_${idx}`)
+    }
+    .listDirection(Axis.Horizontal)
+    .scrollBar(BarState.Off)
+    .cachedCount(6)
+    .edgeEffect(EdgeEffect.Spring)
+    .contentStartOffset(this.filmstripEdgeOffset)
+    .contentEndOffset(this.filmstripEdgeOffset)
+    .width('100%')
+    .height(50)
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      const w = Number(newVal.width);
+      if (w > 48) {
+        this.filmstripEdgeOffset = Math.max(0, Math.floor(w / 2 - 22));
+      }
+    })
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        this.isDraggingFilmstrip = true;
+      }
+    })
+    .onScrollIndex((_start: number, _end: number, center: number) => {
+      if (
+        this.isDraggingFilmstrip &&
+        center >= 0 &&
+        center < this.work.assets.length &&
+        center !== this.slideIndex
+      ) {
+        this.onSlideChanged(center);
+        this.swiperController.changeIndex(center, false);
+      }
+    })
+    .onScrollStop(() => {
+      if (this.isDraggingFilmstrip) {
+        this.isDraggingFilmstrip = false;
+        this.prepareSlideIfLive(this.slideIndex);
+      }
+    })
+  }
+
+  /** Unified monochrome Save / Saved control matching the top bar aesthetic, slightly larger, not centered. */
+  @Builder
+  unifiedSaveControl() {
+    if (
+      this.isSlideSaved(this.currentTargetIndex()) &&
+      this.resaveUnlockedSlideIdx !== this.currentTargetIndex()
+    ) {
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+            .fontSize(16)
+            .fontColor([this.useLightSurface() ? '#059669' : '#6EE7B7'])
+          Text('已保存')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.useLightSurface() ? '#059669' : '#6EE7B7')
+        }
+        .padding({ left: 18, right: 18 })
+      }
+      .height(40)
+      .backgroundColor(
+        this.useLightSurface() ? 'rgba(16,185,129,0.14)' : 'rgba(16,185,129,0.22)'
+      )
+      .border({
+        width: 1,
+        color: this.useLightSurface() ? 'rgba(5,150,105,0.28)' : 'rgba(110,231,183,0.38)',
+      })
+      .enabled(!this.busySavingGallery)
+      .onClick(() => {
+        this.resaveUnlockedSlideIdx = this.currentTargetIndex();
+      })
+    } else {
+      SaveButton({
+        icon: SaveIconStyle.LINES,
+        text: SaveDescription.SAVE,
+        buttonType: ButtonType.Capsule,
+      })
+        .height(40)
+        .fontSize(14)
+        .iconSize(16)
+        .padding({ left: 18, right: 18, top: 8, bottom: 8 })
+        .backgroundColor(this.saveBtnBg())
+        .fontColor(this.saveBtnFg())
+        .iconColor(this.saveBtnFg())
+        .enabled(!this.busySavingGallery)
+        .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
+          if (result === SaveButtonOnClickResult.SUCCESS && this.work.assets.length > 0) {
+            const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+            this.onSaveSelectedToGallery(ctx, this.work, [this.currentTargetIndex()]);
+          }
+        })
+    }
+  }
+
+  @Builder
+  bottomChrome() {
+    Column({ space: 10 }) {
+      // Video playback bar (matches BGM pill and top bar monochrome style)
+      if (this.work.mediaType === 'video') {
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.videoPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+              .fontSize(14)
+              .fontColor([this.fg()])
+          }
+          .width(34)
+          .height(34)
+          .backgroundColor(this.pillBg())
+          .onClick(() => {
+            this.toggleVideoPlay();
+          })
+
+          Text(formatMediaTime(this.videoCurrentMs))
+            .fontSize(11)
+            .fontColor(this.fgSecondary())
+            .width(36)
+            .textAlign(TextAlign.End)
+
+          Slider({
+            value: this.videoCurrentMs,
+            min: 0,
+            max: Math.max(1000, this.videoDurationMs),
+            style: SliderStyle.OutSet,
+          })
+            .layoutWeight(1)
+            .trackThickness(3)
+            .blockSize({ width: 12, height: 12 })
+            .trackColor(this.useLightSurface() ? 'rgba(15,23,42,0.12)' : 'rgba(255,255,255,0.20)')
+            .selectedColor(this.fg())
+            .blockColor(this.fg())
+            .onChange((val: number, mode: SliderChangeMode) => {
+              if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                this.isSeekingVideo = true;
+                this.videoCurrentMs = Math.round(val);
+              } else {
+                this.isSeekingVideo = false;
+                this.videoCurrentMs = Math.round(val);
+                if (this.videoPlayer) {
+                  try {
+                    this.videoPlayer.seek(Math.round(val), media.SeekMode.SEEK_CLOSEST);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            })
+
+          Text(formatMediaTime(this.videoDurationMs))
+            .fontSize(11)
+            .fontColor(this.fgSecondary())
+            .width(36)
+
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(
+              this.videoMuted ? $r('sys.symbol.speaker_slash_fill') : $r('sys.symbol.speaker_wave_2_fill')
+            )
+              .fontSize(14)
+              .fontColor([this.fg()])
+          }
+          .width(34)
+          .height(34)
+          .backgroundColor(this.pillBg())
+          .onClick(() => {
+            this.toggleVideoMute();
+          })
+        }
+        .width('100%')
+      }
+
+      // Gallery BGM Bar
+      if (this.hasGalleryMusic()) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.waveform_circle'))
+            .fontSize(20)
+            .fontColor([
+              this.bgmPlaying ? '#0A59F7' : (this.useLightSurface() ? '#374151' : '#E5E7EB')
+            ])
+
+          Text(this.work.musicTitle || '图文配乐')
+            .fontSize(12)
+            .fontColor(this.fg())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          Button({ type: ButtonType.Circle }) {
+            if (this.bgmLoading) {
+              LoadingProgress()
+                .width(14)
+                .height(14)
+                .color(this.fg())
+            } else {
+              SymbolGlyph(this.bgmPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                .fontSize(13)
+                .fontColor([this.fg()])
+            }
+          }
+          .width(32)
+          .height(32)
+          .backgroundColor(this.pillBg())
+          .onClick(() => {
+            void this.toggleBgmPlayback();
+          })
+
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
+                .fontSize(12)
+                .fontColor([this.fg()])
+              Text(this.busyExportingMusic ? '导出中' : '导出 MP3')
+                .fontSize(11)
+                .fontColor(this.fg())
+            }
+            .padding({ left: 10, right: 10 })
+          }
+          .height(32)
+          .backgroundColor(this.pillBg())
+          .enabled(!this.busyExportingMusic)
+          .onClick(() => {
+            const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+            this.onExportMusic(ctx, this.work);
+          })
+        }
+        .width('100%')
+        .padding({ left: 12, right: 8, top: 6, bottom: 6 })
+        .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.05)' : 'rgba(255,255,255,0.08)')
+        .borderRadius(18)
+      }
+
+      // Filmstrip for multi-slide galleries
+      if (this.work.mediaType !== 'video' && this.work.assets.length > 1) {
+        if (this.filmstripReady) {
+          this.filmstrip()
+        } else {
+          Row().width('100%').height(50)
+        }
+      }
+
+      // Unified Action Row: Left controls + Right-aligned Save (consistent with top bar)
+      Row({ space: 10 }) {
+        if (this.work.mediaType === 'video') {
+          Button(`${SPEED_STEPS[this.videoSpeedIdx]}x`)
+            .height(38)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.fg())
+            .backgroundColor(this.pillBg())
+            .borderRadius(19)
+            .padding({ left: 14, right: 14 })
+            .onClick(() => {
+              this.cycleVideoSpeed();
+            })
+
+          if (this.work.resolution) {
+            Text(this.work.resolution)
+              .fontSize(12)
+              .fontColor(this.fgSecondary())
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.08)')
+              .borderRadius(14)
+          }
+        } else if (this.work.assets.length > 1) {
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+                .fontSize(15)
+                .fontColor([this.fg()])
+              Text(`选存 ${this.savedSlidesCount()}/${this.work.assets.length}`)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.fg())
+            }
+            .padding({ left: 16, right: 16 })
+          }
+          .height(40)
+          .backgroundColor(this.pillBg())
+          .enabled(!this.busySavingGallery)
+          .onClick(() => {
+            this.openSelectSheet();
+          })
+        } else if (this.work.resolution) {
+          Text(this.work.resolution)
+            .fontSize(12)
+            .fontColor(this.fgSecondary())
+            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+            .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.08)')
+            .borderRadius(14)
+        }
+
+        Blank()
+
+        if (this.resaveUnlockedSlideIdx === this.currentTargetIndex()) {
+          Text('点击重存')
+            .fontSize(12)
+            .fontColor(this.useLightSurface() ? '#0A59F7' : '#7FB0FF')
+        } else if (this.work.mediaType !== 'video' && this.work.assets.length > 1) {
+          Text(`第 ${this.slideIndex + 1} 张`)
+            .fontSize(12)
+            .fontColor(this.fgSecondary())
+        }
+
+        this.unifiedSaveControl()
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 10, bottom: Math.max(18, this.bottomSafeHeight + 10) })
+    .backgroundColor(this.barBg())
+    .border({
+      width: { top: 0.5 },
+      color: this.barDivider(),
+    })
+  }
+
+  @Builder
+  selectSheet() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('选择要保存的图片')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.lightTheme() ? '#111827' : '#F5F5F7')
+          Text(`已选 ${this.selectedSlideIndices.length} / ${this.work.assets.length}` +
+            (this.savedSlidesCount() > 0 ? ` · 已存过 ${this.savedSlidesCount()}` : ''))
+            .fontSize(12)
+            .fontColor(this.lightTheme() ? '#6B7280' : '#98989F')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.savedSlidesCount() > 0 && this.savedSlidesCount() < this.work.assets.length) {
+          Button('选未存')
+            .height(32)
+            .fontSize(12)
+            .fontColor(this.lightTheme() ? '#111827' : '#F5F5F7')
+            .backgroundColor(this.saveBtnBg())
+            .borderRadius(16)
+            .onClick(() => {
+              this.selectedSlideIndices = this.unsavedIndices();
+            })
+        }
+
+        Button(this.selectedSlideIndices.length === this.work.assets.length ? '取消全选' : '全选')
+          .height(32)
+          .fontSize(12)
+          .fontColor(this.lightTheme() ? '#111827' : '#F5F5F7')
+          .backgroundColor(this.saveBtnBg())
+          .borderRadius(16)
+          .onClick(() => {
+            this.selectAllSlides();
+          })
+
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(14)
+            .fontColor([this.lightTheme() ? '#111827' : '#F5F5F7'])
+        }
+        .width(32)
+        .height(32)
+        .backgroundColor(this.saveBtnBg())
+        .onClick(() => {
+          this.closeSelectSheet();
+        })
+      }
+      .width('100%')
+
+      Grid() {
+        LazyForEach(this.slideSource, (asset: MediaAssetItem, idx: number) => {
+          GridItem() {
+            Stack({ alignContent: Alignment.TopEnd }) {
+              Image(this.resolveThumbSrc(asset))
+                .width('100%')
+                .height('100%')
+                .sourceSize(thumbSourceSize(asset))
+                .autoResize(true)
+                .interpolation(ImageInterpolation.Medium)
+                .objectFit(ImageFit.Cover)
+                .draggable(false)
+                .backgroundColor(this.lightTheme() ? '#EEF2F6' : '#2C2C2E')
+
+              if (this.selectedSlideIndices.indexOf(idx) >= 0) {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor('rgba(10,89,247,0.18)')
+                  .border({ width: 2.5, color: '#0A59F7', radius: 10 })
+                  .hitTestBehavior(HitTestMode.None)
+              }
+
+              Row({ space: 4 }) {
+                if (this.isSlideSaved(idx)) {
+                  Text('已存')
+                    .fontSize(9)
+                    .fontColor(Color.White)
+                    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                    .backgroundColor('rgba(5,150,105,0.88)')
+                    .borderRadius(6)
+                }
+                if (asset.kind === 'live_photo') {
+                  Text('实况')
+                    .fontSize(9)
+                    .fontColor(Color.White)
+                    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                    .backgroundColor('rgba(245,158,11,0.88)')
+                    .borderRadius(6)
+                }
+                Blank()
+                SymbolGlyph(
+                  this.selectedSlideIndices.indexOf(idx) >= 0
+                    ? $r('sys.symbol.checkmark_circle_fill')
+                    : $r('sys.symbol.circle')
+                )
+                  .fontSize(22)
+                  .fontColor([
+                    this.selectedSlideIndices.indexOf(idx) >= 0 ? '#0A59F7' : 'rgba(255,255,255,0.92)'
+                  ])
+                  .shadow({ radius: 4, color: 'rgba(0,0,0,0.35)' })
+              }
+              .width('100%')
+              .padding(6)
+            }
+            .width('100%')
+            .aspectRatio(0.75)
+            .borderRadius(10)
+            .clip(true)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+            .onClick(() => {
+              this.toggleSlideSelect(idx);
+            })
+          }
+        }, (asset: MediaAssetItem, idx: number) => `sel_${this.work.awemeId}_${idx}`)
+      }
+      .columnsTemplate('1fr 1fr 1fr')
+      .columnsGap(8)
+      .rowsGap(8)
+      .cachedCount(6)
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+
+      Row({ space: 12 }) {
+        Text(this.selectedSlideIndices.length > 0 ? `保存 ${this.selectedSlideIndices.length} 张到相册` : '点选图片后保存')
+          .fontSize(13)
+          .fontColor(this.lightTheme() ? '#4B5563' : '#D1D5DB')
+          .layoutWeight(1)
+
+        SaveButton({
+          icon: SaveIconStyle.LINES,
+          text: SaveDescription.SAVE,
+          buttonType: ButtonType.Capsule,
+        })
+          .height(40)
+          .fontSize(14)
+          .iconSize(16)
+          .padding({ left: 20, right: 20, top: 8, bottom: 8 })
+          .backgroundColor(this.saveBtnBg())
+          .fontColor(this.saveBtnFg())
+          .iconColor(this.saveBtnFg())
+          .enabled(this.selectedSlideIndices.length > 0 && !this.busySavingGallery)
+          .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
+            if (result === SaveButtonOnClickResult.SUCCESS && this.selectedSlideIndices.length > 0) {
+              const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+              const picks = this.selectedSlideIndices.slice();
+              this.closeSelectSheet();
+              this.onSaveSelectedToGallery(ctx, this.work, picks);
+            }
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .padding({
+      left: 16,
+      right: 16,
+      top: this.topSafeHeight + 14,
+      bottom: Math.max(20, this.bottomSafeHeight + 14),
+    })
+    .backgroundColor(this.lightTheme() ? '#F7F8FA' : '#0B0B0D')
+    .transition(TransitionEffect.move(TransitionEdge.BOTTOM).combine(TransitionEffect.OPACITY))
   }
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      // Full-bleed Media Canvas
-      if (this.work.mediaType === 'video' && this.work.assets.length > 0) {
-        Video({
-          src: this.resolveVideoSrc(this.work.assets[0]),
-          previewUri: this.work.coverUrl,
-          controller: this.videoController,
-        })
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Contain)
-          .controls(true)
-          .autoPlay(true)
-          .loop(true)
-      } else if (this.work.assets.length > 0) {
-        Swiper(this.swiperController) {
-          ForEach(this.work.assets, (asset: MediaAssetItem, idx: number) => {
-            Stack({ alignContent: Alignment.Center }) {
-              if (
-                asset.kind === 'live_photo' &&
-                this.loadedLiveSlideIdx === idx &&
-                this.activeMovingPhoto !== undefined
-              ) {
-                MovingPhotoView({
-                  movingPhoto: this.activeMovingPhoto,
-                  controller: this.movingPhotoController,
+      // Clean 3-zone separated layout: TopBar | PreviewStage | BottomBar.
+      // When chrome is hidden, TopBar and BottomBar collapse and PreviewStage expands full-bleed.
+      Column() {
+        if (this.chromeVisible) {
+          this.topChrome()
+        }
+
+        // Dedicated Media Preview Stage (never overlapped by TopBar or BottomBar)
+        Stack({ alignContent: Alignment.TopStart }) {
+          if (this.work.mediaType === 'video' && this.work.assets.length > 0) {
+            this.videoStage()
+          } else if (this.work.assets.length > 0) {
+            Swiper(this.swiperController) {
+              LazyForEach(this.slideSource, (asset: MediaAssetItem, idx: number) => {
+                Stack({ alignContent: Alignment.Center }) {
+                  Stack() {
+                    if (
+                      asset.kind === 'live_photo' &&
+                      this.loadedLiveSlideIdx === idx &&
+                      this.activeMovingPhoto !== undefined
+                    ) {
+                      MovingPhotoView({
+                        movingPhoto: this.activeMovingPhoto,
+                        controller: this.movingPhotoController,
+                      })
+                        .width('100%')
+                        .height('100%')
+                        .objectFit(ImageFit.Contain)
+                        .muted(this.liveMuted)
+                        .repeatPlay(this.liveAutoLoop)
+                        .onStart(() => {
+                          this.livePlaying = true;
+                        })
+                        .onStop(() => {
+                          this.livePlaying = false;
+                        })
+                        .onFinish(() => {
+                          this.livePlaying = false;
+                        })
+                    } else {
+                      this.imageSlide(asset, idx)
+                    }
+                  }
+                  .width('100%')
+                  .height('100%')
+                  .scale({
+                    x: idx === this.slideIndex ? this.zoomScale : 1,
+                    y: idx === this.slideIndex ? this.zoomScale : 1,
+                  })
+                  .translate({
+                    x: idx === this.slideIndex ? this.panX : 0,
+                    y: idx === this.slideIndex ? this.panY : 0,
+                  })
+                }
+                .width('100%')
+                .height('100%')
+                .clip(true)
+                .gesture(this.zoomGesture())
+                .onGestureJudgeBegin((info: GestureInfo, _ev: BaseGestureEvent): GestureJudgeResult => {
+                  if (info.type === GestureControl.GestureType.PAN_GESTURE && this.zoomScale <= 1.01) {
+                    return GestureJudgeResult.REJECT;
+                  }
+                  return GestureJudgeResult.CONTINUE;
                 })
-                  .width('100%')
-                  .height('100%')
-                  .objectFit(ImageFit.Contain)
-                  .muted(this.liveMuted)
-                  .onStart(() => {
-                    this.livePlaying = true;
-                  })
-                  .onStop(() => {
-                    this.livePlaying = false;
-                  })
-                  .onFinish(() => {
-                    this.livePlaying = false;
-                  })
-                  .onClick(() => {
-                    this.toggleChrome();
-                  })
-              } else {
-                Image(this.resolveImageSrc(asset))
-                  .alt(idx === 0 ? (this.work.coverUrl || asset.thumbUrl) : (asset.thumbUrl || this.work.coverUrl))
-                  .width('100%')
-                  .height('100%')
-                  .objectFit(ImageFit.Contain)
-                  .draggable(false)
-                  .scale({ x: this.zoomScale, y: this.zoomScale })
-                  .gesture(
-                    GestureGroup(
-                      GestureMode.Parallel,
-                      PinchGesture({ fingers: 2 })
-                        .onActionStart(() => {
-                          this.baseScale = this.zoomScale;
-                        })
-                        .onActionUpdate((event: GestureEvent) => {
-                          const next = this.baseScale * event.scale;
-                          this.zoomScale = Math.max(1.0, Math.min(4.0, next));
-                        }),
-                      TapGesture({ count: 2 })
-                        .onAction(() => {
-                          this.zoomScale = this.zoomScale > 1.05 ? 1.0 : 2.2;
-                        }),
-                      TapGesture({ count: 1 })
-                        .onAction(() => {
-                          this.toggleChrome();
-                        })
-                    )
-                  )
-              }
+              }, (asset: MediaAssetItem, idx: number) => `${this.work.awemeId}_${idx}_${asset.kind}`)
             }
             .width('100%')
             .height('100%')
-          }, (asset: MediaAssetItem, idx: number) => `${this.work.awemeId}_${idx}_${asset.kind}`)
-        }
-        .width('100%')
-        .height('100%')
-        .cachedCount(1)
-        .duration(200)
-        .indicator(false)
-        .loop(false)
-        .onAnimationStart((_index: number, targetIndex: number) => {
-          this.slideIndex = targetIndex;
-          this.zoomScale = 1.0;
-          if (!this.isDraggingFilmstrip) {
-            this.thumbScroller.scrollToIndex(targetIndex, true, ScrollAlign.CENTER);
-          }
-        })
-        .onChange((index: number) => {
-          this.slideIndex = index;
-          this.zoomScale = 1.0;
-          if (!this.isDraggingFilmstrip) {
-            this.thumbScroller.scrollToIndex(index, true, ScrollAlign.CENTER);
-          }
-          this.prepareSlideIfLive(index);
-        })
-      } else {
-        Text('暂无可预览媒体')
-          .fontSize(14)
-          .fontColor(this.useLightSurface() ? '#6B7280' : '#9CA3AF')
-      }
-
-      // iOS-style Full-Screen Chrome Overlay (Flex Column avoids position/markAnchor clipping)
-      if (this.chromeVisible) {
-        Column() {
-          // Top iOS Translucent Chrome
-          Column({ space: 6 }) {
-            Row({ space: 10 }) {
-              Button({ type: ButtonType.Circle }) {
-                SymbolGlyph($r('sys.symbol.xmark'))
-                  .fontSize(15)
-                  .fontColor([this.useLightSurface() ? '#111827' : Color.White])
+            .cachedCount(2)
+            .indicator(false)
+            .loop(false)
+            .disableSwipe(this.zoomScale > 1.01)
+            .curve(curves.interpolatingSpring(0, 1, 228, 30))
+            .onAnimationStart((_index: number, targetIndex: number) => {
+              this.onSlideChanged(targetIndex);
+              if (!this.isDraggingFilmstrip && this.filmstripReady) {
+                this.thumbScroller.scrollToIndex(targetIndex, true, ScrollAlign.CENTER);
               }
-              .width(36)
-              .height(36)
-              .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.16)')
-              .onClick(() => {
-                this.onClose();
-              })
-
-              // Clickable Author Pill -> opens AuthorProfileSheet
-              Row({ space: 6 }) {
-                if (this.work.authorAvatarUrl) {
-                  Image(this.work.authorAvatarUrl)
-                    .width(24)
-                    .height(24)
-                    .borderRadius(12)
-                    .objectFit(ImageFit.Cover)
-                    .draggable(false)
-                } else {
-                  SymbolGlyph($r('sys.symbol.person_crop_circle_fill_1'))
-                    .fontSize(22)
-                    .fontColor([this.useLightSurface() ? '#4B5563' : '#E5E7EB'])
-                }
-                Text(this.work.authorName || '作者主页')
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.useLightSurface() ? '#111827' : Color.White)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 130 })
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(12)
-                  .fontColor([this.useLightSurface() ? '#6B7280' : '#D1D5DB'])
+            })
+            .onChange((index: number) => {
+              if (index !== this.slideIndex) {
+                this.onSlideChanged(index);
               }
-              .height(34)
-              .padding({ left: 6, right: 10 })
-              .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.14)')
-              .borderRadius(17)
-              .onClick(() => {
-                this.onOpenAuthor(this.work);
-              })
-
-              Blank()
-
-              if (this.work.mediaType === 'gallery' && this.work.assets.length > 1) {
-                Text(`${this.slideIndex + 1}/${this.work.assets.length}`)
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.useLightSurface() ? '#111827' : Color.White)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.14)')
-                  .borderRadius(14)
+              if (!this.isDraggingFilmstrip && this.filmstripReady) {
+                this.thumbScroller.scrollToIndex(index, true, ScrollAlign.CENTER);
               }
-
-              Button({ type: ButtonType.Capsule }) {
-                Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.message'))
-                    .fontSize(13)
-                    .fontColor([this.useLightSurface() ? '#111827' : Color.White])
-                  Text(this.work.commentCount > 0 ? formatCompactCount(this.work.commentCount) : '评论')
-                    .fontSize(12)
-                    .fontColor(this.useLightSurface() ? '#111827' : Color.White)
-                }
-                .padding({ left: 10, right: 10 })
-              }
-              .height(34)
-              .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.16)')
-              .onClick(() => {
-                this.onOpenComments(this.work);
-              })
-            }
-            .width('100%')
-
-            if (this.work.title) {
-              Text(this.work.title)
-                .fontSize(12)
-                .fontColor(this.useLightSurface() ? '#4B5563' : '#D1D5DB')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%')
-            }
-          }
-          .width('100%')
-          .padding({ left: 14, right: 14, top: this.topSafeHeight + 8, bottom: 10 })
-          .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.90)' : 'rgba(16,18,24,0.68)')
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-          .border({
-            width: { bottom: this.useLightSurface() ? 0.5 : 0 },
-            color: 'rgba(15,23,42,0.08)',
-          })
-          .hitTestBehavior(HitTestMode.Default)
-
-          // iOS-style top-left Live Photo badge (tap to play/stop or long press anywhere on MovingPhoto)
-          if (this.currentSlideAsset()?.kind === 'live_photo') {
-            Row({ space: 6 }) {
-              Row({ space: 5 }) {
-                if (this.loadingLiveSlideIdx === this.slideIndex) {
-                  LoadingProgress()
-                    .width(14)
-                    .height(14)
-                    .color(this.useLightSurface() ? '#111827' : Color.White)
-                } else {
-                  SymbolGlyph($r('sys.symbol.circle_circle'))
-                    .fontSize(14)
-                    .fontColor([
-                      this.livePlaying ? '#F59E0B' : (this.useLightSurface() ? '#111827' : Color.White)
-                    ])
-                }
-                Text('实况')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(
-                    this.livePlaying ? '#F59E0B' : (this.useLightSurface() ? '#111827' : Color.White)
-                  )
-              }
-              .height(30)
-              .padding({ left: 10, right: 10 })
-              .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.88)' : 'rgba(28,28,30,0.62)')
-              .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-              .borderRadius(15)
-              .hitTestBehavior(HitTestMode.Default)
-              .onClick(() => {
-                if (this.loadedLiveSlideIdx === this.slideIndex && this.activeMovingPhoto !== undefined) {
-                  if (this.livePlaying) {
-                    this.movingPhotoController.stopPlayback();
-                    this.livePlaying = false;
-                  } else {
-                    this.movingPhotoController.startPlayback();
-                  }
-                } else {
-                  void this.loadMovingPhotoForSlide(this.slideIndex);
-                }
-              })
-
-              Button({ type: ButtonType.Circle }) {
-                SymbolGlyph(
-                  this.liveMuted ? $r('sys.symbol.speaker_slash_fill') : $r('sys.symbol.speaker_wave_2_fill')
-                )
-                  .fontSize(13)
-                  .fontColor([this.useLightSurface() ? '#111827' : Color.White])
-              }
-              .width(30)
-              .height(30)
-              .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.88)' : 'rgba(28,28,30,0.62)')
-              .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-              .hitTestBehavior(HitTestMode.Default)
-              .onClick(() => {
-                this.liveMuted = !this.liveMuted;
-              })
-            }
-            .width('100%')
-            .padding({ left: 16, top: 10 })
-            .hitTestBehavior(HitTestMode.Transparent)
-          }
-
-          Blank()
-            .layoutWeight(1)
-            .hitTestBehavior(HitTestMode.None)
-
-          // Bottom iOS Translucent Toolbar (BGM pill + filmstrip + single/selective Gallery Save)
-          Column({ space: 10 }) {
-            if (this.hasGalleryMusic()) {
-              Row({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.waveform_circle'))
-                  .fontSize(20)
-                  .fontColor([
-                    this.bgmPlaying ? '#0A59F7' : (this.useLightSurface() ? '#374151' : '#E5E7EB')
-                  ])
-
-                Text(this.work.musicTitle || '图文配乐')
-                  .fontSize(12)
-                  .fontColor(this.useLightSurface() ? '#111827' : Color.White)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-
-                Button({ type: ButtonType.Circle }) {
-                  if (this.bgmLoading) {
-                    LoadingProgress()
-                      .width(14)
-                      .height(14)
-                      .color(this.useLightSurface() ? '#111827' : Color.White)
-                  } else {
-                    SymbolGlyph(this.bgmPlaying ? $r('sys.symbol.playpause_fill') : $r('sys.symbol.play_fill'))
-                      .fontSize(13)
-                      .fontColor([this.useLightSurface() ? '#111827' : Color.White])
-                  }
-                }
-                .width(30)
-                .height(30)
-                .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.18)')
-                .onClick(() => {
-                  void this.toggleBgmPlayback();
-                })
-
-                Button({ type: ButtonType.Capsule }) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
-                      .fontSize(12)
-                      .fontColor([this.useLightSurface() ? '#111827' : Color.White])
-                    Text(this.busyExportingMusic ? '导出中' : '导出 MP3')
-                      .fontSize(11)
-                      .fontColor(this.useLightSurface() ? '#111827' : Color.White)
-                  }
-                  .padding({ left: 10, right: 10 })
-                }
-                .height(30)
-                .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.18)')
-                .enabled(!this.busyExportingMusic)
-                .onClick(() => {
-                  const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                  this.onExportMusic(ctx, this.work);
-                })
-              }
-              .width('100%')
-              .padding({ left: 12, right: 8, top: 6, bottom: 6 })
-              .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.12)')
-              .borderRadius(16)
-            }
-
-            // Filmstrip Scrubber (iOS style: centered thumb bar with immediate drag scrub)
-            if (this.work.assets.length > 1) {
-              List({ space: 6, scroller: this.thumbScroller }) {
-                ForEach(this.work.assets, (asset: MediaAssetItem, idx: number) => {
-                  ListItem() {
-                    Stack({ alignContent: Alignment.BottomEnd }) {
-                      Image(this.resolveThumbSrc(asset))
-                        .width(44)
-                        .height(44)
-                        .sourceSize({ width: 120, height: 120 })
-                        .interpolation(ImageInterpolation.Low)
-                        .syncLoad(asset.localImagePath.length > 0)
-                        .objectFit(ImageFit.Cover)
-                        .draggable(false)
-                        .borderRadius(8)
-                        .border({
-                          width: idx === this.slideIndex ? 2 : 0,
-                          color: this.useLightSurface() ? '#0A59F7' : Color.White,
-                        })
-                        .opacity(idx === this.slideIndex ? 1.0 : 0.62)
-                        .scale({
-                          x: idx === this.slideIndex ? 1.08 : 0.9,
-                          y: idx === this.slideIndex ? 1.08 : 0.9,
-                        })
-                        .animation({ duration: 120, curve: Curve.EaseOut })
-                        .onClick(() => {
-                          this.isDraggingFilmstrip = false;
-                          this.slideIndex = idx;
-                          this.zoomScale = 1.0;
-                          this.swiperController.changeIndex(idx, false);
-                          this.thumbScroller.scrollToIndex(idx, true, ScrollAlign.CENTER);
-                          this.prepareSlideIfLive(idx);
-                        })
-
-                      if (this.isSlideSaved(idx)) {
-                        SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                          .fontSize(13)
-                          .fontColor(['#10B981'])
-                          .margin(2)
-                      }
-                    }
-                    .width(44)
-                    .height(48)
-                  }
-                }, (asset: MediaAssetItem, idx: number) => `thumb_${this.work.awemeId}_${idx}_${this.isSlideSaved(idx)}`)
-              }
-              .listDirection(Axis.Horizontal)
-              .scrollBar(BarState.Off)
-              .cachedCount(8)
-              .edgeEffect(EdgeEffect.Spring)
-              .contentStartOffset(this.filmstripEdgeOffset)
-              .contentEndOffset(this.filmstripEdgeOffset)
-              .width('100%')
-              .height(50)
-              .onAreaChange((_oldVal: Area, newVal: Area) => {
-                const w = Number(newVal.width);
-                if (w > 48) {
-                  this.filmstripEdgeOffset = Math.max(0, Math.floor(w / 2 - 22));
-                }
-              })
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) {
-                  this.isDraggingFilmstrip = true;
-                }
-              })
-              .onScrollIndex((_start: number, _end: number, center: number) => {
-                if (
-                  this.isDraggingFilmstrip &&
-                  center >= 0 &&
-                  center < this.work.assets.length &&
-                  center !== this.slideIndex
-                ) {
-                  this.slideIndex = center;
-                  this.zoomScale = 1.0;
-                  this.swiperController.changeIndex(center, false);
-                }
-              })
-              .onScrollStop(() => {
-                if (this.isDraggingFilmstrip) {
-                  this.isDraggingFilmstrip = false;
-                  this.prepareSlideIfLive(this.slideIndex);
-                }
-              })
-            }
-
-            // Action Row: Save Current Slide + Multi-Select Sheet
-            Row({ space: 10 }) {
-              if (this.work.assets.length > 1) {
-                Button({ type: ButtonType.Capsule }) {
-                  Row({ space: 6 }) {
-                    SymbolGlyph($r('sys.symbol.square_grid_2x2'))
-                      .fontSize(14)
-                      .fontColor([this.useLightSurface() ? '#111827' : Color.White])
-                    Text(`选存 (${this.savedSlidesCount()}/${this.work.assets.length})`)
-                      .fontSize(13)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.useLightSurface() ? '#111827' : Color.White)
-                  }
-                  .padding({ left: 16, right: 16 })
-                }
-                .height(42)
-                .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.18)')
-                .enabled(!this.busySavingGallery)
-                .onClick(() => {
-                  this.openSelectSheet();
-                })
-              }
-
-              Row() {
-                SaveButton({
-                  icon: SaveIconStyle.FULL_FILLED,
-                  text: SaveDescription.SAVE_TO_GALLERY,
-                  buttonType: ButtonType.Capsule,
-                })
-                  .height(42)
-                  .backgroundColor('#0A59F7')
-                  .fontColor(Color.White)
-                  .iconColor(Color.White)
-                  .enabled(!this.busySavingGallery)
-                  .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
-                    if (result === SaveButtonOnClickResult.SUCCESS && this.work.assets.length > 0) {
-                      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                      const targetIdx = this.work.mediaType === 'video' ? 0 : this.slideIndex;
-                      this.onSaveSelectedToGallery(ctx, this.work, [targetIdx]);
-                    }
-                  })
-              }
-              .layoutWeight(1)
-              .justifyContent(FlexAlign.Center)
-
-              if (this.work.assets.length > 1) {
-                Text(this.isSlideSaved(this.slideIndex) ? '本页已存' : `第 ${this.slideIndex + 1} 张`)
-                  .fontSize(11)
-                  .fontColor(
-                    this.isSlideSaved(this.slideIndex)
-                      ? '#10B981'
-                      : (this.useLightSurface() ? '#4B5563' : '#D1D5DB')
-                  )
-              }
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 10, bottom: Math.max(20, this.bottomSafeHeight + 12) })
-          .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.92)' : 'rgba(16,18,24,0.74)')
-          .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-          .border({
-            width: { top: this.useLightSurface() ? 0.5 : 0 },
-            color: 'rgba(15,23,42,0.08)',
-          })
-          .hitTestBehavior(HitTestMode.Default)
-        }
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(HitTestMode.Transparent)
-      }
-
-      // Selective Multi-Save Sheet Overlay
-      if (this.showSelectSheet) {
-        Column({ space: 12 }) {
-          Row() {
-            Text(`选择要存入相册的图片 (${this.selectedSlideIndices.length}/${this.work.assets.length})`)
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
-              .layoutWeight(1)
-
-            Button(this.selectedSlideIndices.length === this.work.assets.length ? '取消全选' : '全选')
-              .height(30)
-              .fontSize(12)
-              .fontColor($r('app.color.accent'))
-              .backgroundColor($r('app.color.accent_soft'))
-              .borderRadius(15)
-              .margin({ right: 8 })
-              .onClick(() => {
-                this.selectAllSlides();
-              })
-
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.xmark'))
+              this.prepareSlideIfLive(index);
+            })
+          } else {
+            Column() {
+              Text('暂无可预览媒体')
                 .fontSize(14)
-                .fontColor([$r('app.color.text_primary')])
+                .fontColor(this.useLightSurface() ? '#6B7280' : '#9CA3AF')
             }
-            .width(30)
-            .height(30)
-            .backgroundColor($r('app.color.pill_bg'))
-            .onClick(() => {
-              this.showSelectSheet = false;
-            })
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
           }
-          .width('100%')
 
-          Grid() {
-            ForEach(this.work.assets, (asset: MediaAssetItem, idx: number) => {
-              GridItem() {
-                Stack({ alignContent: Alignment.TopEnd }) {
-                  Image(this.resolveThumbSrc(asset))
-                    .width('100%')
-                    .aspectRatio(0.85)
-                    .sourceSize({ width: 240, height: 240 })
-                    .interpolation(ImageInterpolation.Low)
-                    .objectFit(ImageFit.Cover)
-                    .draggable(false)
-                    .borderRadius(10)
-                    .border({
-                      width: this.selectedSlideIndices.indexOf(idx) >= 0 ? 2 : 0,
-                      color: '#0A59F7',
-                    })
-
-                  Row({ space: 4 }) {
-                    if (this.isSlideSaved(idx)) {
-                      Text('已存')
-                        .fontSize(9)
-                        .fontColor(Color.White)
-                        .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                        .backgroundColor('rgba(5,150,105,0.88)')
-                        .borderRadius(6)
-                    }
-                    Blank()
-                    SymbolGlyph(
-                      this.selectedSlideIndices.indexOf(idx) >= 0
-                        ? $r('sys.symbol.checkmark_circle_fill')
-                        : $r('sys.symbol.checkmark_circle')
-                    )
-                      .fontSize(20)
-                      .fontColor([
-                        this.selectedSlideIndices.indexOf(idx) >= 0 ? '#0A59F7' : 'rgba(255,255,255,0.85)'
-                      ])
-                  }
-                  .width('100%')
-                  .padding(6)
-                }
-                .onClick(() => {
-                  this.toggleSlideSelect(idx);
-                })
-              }
-            }, (asset: MediaAssetItem, idx: number) => `sel_${this.work.awemeId}_${idx}_${this.selectedSlideIndices.indexOf(idx) >= 0}`)
+          if (this.chromeVisible && this.currentSlideAsset()?.kind === 'live_photo') {
+            this.liveBadge()
           }
-          .columnsTemplate('1fr 1fr 1fr')
-          .columnsGap(8)
-          .rowsGap(8)
-          .width('100%')
-          .layoutWeight(1)
-
-          Row() {
-            SaveButton({
-              icon: SaveIconStyle.FULL_FILLED,
-              text: SaveDescription.SAVE_TO_GALLERY,
-              buttonType: ButtonType.Capsule,
-            })
-              .height(44)
-              .backgroundColor('#0A59F7')
-              .fontColor(Color.White)
-              .iconColor(Color.White)
-              .enabled(this.selectedSlideIndices.length > 0 && !this.busySavingGallery)
-              .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
-                if (result === SaveButtonOnClickResult.SUCCESS && this.selectedSlideIndices.length > 0) {
-                  const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                  const picks = this.selectedSlideIndices.slice();
-                  this.showSelectSheet = false;
-                  this.onSaveSelectedToGallery(ctx, this.work, picks);
-                }
-              })
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
         }
         .width('100%')
-        .height('100%')
-        .padding({
-          left: 16,
-          right: 16,
-          top: this.topSafeHeight + 14,
-          bottom: Math.max(20, this.bottomSafeHeight + 14),
+        .layoutWeight(1)
+        .onAreaChange((_o: Area, n: Area) => {
+          const nw = Number(n.width);
+          const nh = Number(n.height);
+          if (nw > 40 && nh > 40) {
+            this.stageW = nw;
+            this.stageH = nh;
+          }
         })
-        .backgroundColor($r('app.color.page_bg'))
+
+        if (this.chromeVisible) {
+          this.bottomChrome()
+        }
+      }
+      .width('100%')
+      .height('100%')
+
+      if (this.showSelectSheet) {
+        this.selectSheet()
       }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.useLightSurface() ? '#FFFFFF' : '#000000')
+    .animation({ duration: 200, curve: Curve.EaseInOut })
   }
 }
