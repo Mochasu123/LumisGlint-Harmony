@@ -194,6 +194,7 @@ struct Index {
       }
       // Gently backfill permanent local covers so the gallery never relies on expiring CDN links.
       setTimeout(() => {
+        this.syncCrossProcessShareQueues();
         void this.backfillLocalCovers();
       }, 900);
     }, 900);
@@ -232,16 +233,69 @@ struct Index {
   }
 
   onPageShow(): void {
-    // Returning from Douyin after "复制链接": light up the paste button if a URL is waiting.
+    // Returning from Douyin after "复制链接" or ShareExtensionAbility:
+    // sync any works written by `:share` and light up the paste button if a URL is waiting.
     this.clipboardCheckTick += 1;
+    this.syncCrossProcessShareQueues();
     this.consumePendingShare();
   }
 
   onPendingShareChanged(): void {
+    this.syncCrossProcessShareQueues();
     this.consumePendingShare();
   }
 
+  private syncCrossProcessShareQueues(): void {
+    const dirty = this.storage.consumeShareDirtyToken();
+    if (dirty) {
+      this.works = this.storage.loadWorkspaceWorks();
+      this.parseSuccessTick += 1;
+    }
+
+    const pendingCacheIds = this.storage.consumePendingCacheIds();
+    if (pendingCacheIds.length > 0 && this.preferences.autoCacheLocal) {
+      const idSet: Set<string> = new Set(pendingCacheIds);
+      const targets: AwemeWork[] = [];
+      for (let i = 0; i < this.works.length; i++) {
+        const w = this.works[i];
+        if (idSet.has(w.awemeId) && !w.downloaded) {
+          targets.push(w);
+        }
+      }
+      if (targets.length > 0) {
+        this.enqueueBackgroundCache(targets, false);
+      }
+    }
+
+    const pendingTexts = this.storage.consumePendingShareTexts();
+    if (pendingTexts.length > 0) {
+      if (!this.bridgeMounted) {
+        this.bridgeMounted = true;
+      }
+      this.viewerWork = null;
+      this.authorSheetVisible = false;
+      this.tabsController.changeIndex(0);
+      this.currentTabIndex = 0;
+      void this.handleParseLinks(pendingTexts.join('\n'), false);
+    }
+  }
+
   private consumePendingShare(): void {
+    const openTab = AppStorage.get<number>('pendingShareOpenTab') ?? -1;
+    if (openTab >= 0) {
+      AppStorage.setOrCreate('pendingShareOpenTab', -1);
+      this.viewerWork = null;
+      this.authorSheetVisible = false;
+      this.tabsController.changeIndex(openTab);
+      this.currentTabIndex = openTab;
+    }
+
+    const shareErr = AppStorage.get<string>('pendingShareErrorMsg') || '';
+    if (shareErr.trim().length > 0) {
+      AppStorage.setOrCreate('pendingShareErrorMsg', '');
+      this.showToast('warning', shareErr.trim());
+    }
+
     const shared = AppStorage.get<string>('pendingSharedText') || '';
     if (!shared || !shared.trim()) {
       return;

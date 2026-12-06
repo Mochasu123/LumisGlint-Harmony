@@ -112,6 +112,37 @@ export class StorageService {
     }
   }
 
+  /** Synchronous atomic write (`tmp` + `renameSync`) for cross-process safety (e.g. ShareExtensionAbility). */
+  private writeTextFileAtomicSync(fileName: string, content: string): void {
+    if (!this.filesDir) {
+      return;
+    }
+    this.ensureDir(this.filesDir);
+    const target = `${this.filesDir}/${fileName}`;
+    const tmp = `${target}.${Date.now()}.tmp`;
+    try {
+      const file = fs.openSync(
+        tmp,
+        fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC
+      );
+      try {
+        fs.writeSync(file.fd, content);
+      } finally {
+        fs.closeSync(file);
+      }
+      fs.renameSync(tmp, target);
+    } catch {
+      try {
+        if (fs.accessSync(tmp)) {
+          fs.unlinkSync(tmp);
+        }
+      } catch {
+        // ignore cleanup failure
+      }
+      this.writeTextFile(fileName, content);
+    }
+  }
+
   /**
    * Off-UI-thread write: content goes to `<name>.tmp` asynchronously and is renamed
    * over the target, so a crash mid-write never leaves a truncated JSON behind.
@@ -509,6 +540,228 @@ export class StorageService {
   saveWorkspaceWorks(works: AwemeWork[]): void {
     this.pendingWorks = works;
     this.scheduleFlush();
+  }
+
+  /**
+   * Cross-process safe synchronous merge-upsert used by ShareExtensionAbility (`:share`).
+   * Writes each work detail + updated `gallery_index.json` atomically and marks a dirty
+   * token so the main app reloads immediately on next foreground without restart.
+   */
+  mergeUpsertWorksSync(incoming: AwemeWork[]): number {
+    if (!this.filesDir || incoming.length === 0) {
+      return 0;
+    }
+    this.ensureDir(`${this.filesDir}/works`);
+    const existingList = this.loadWorkspaceWorks();
+    const existingMap: Map<string, AwemeWork> = new Map();
+    for (let i = 0; i < existingList.length; i++) {
+      if (existingList[i].awemeId) {
+        existingMap.set(existingList[i].awemeId, existingList[i]);
+      }
+    }
+
+    const front: AwemeWork[] = [];
+    const incomingIds: Set<string> = new Set();
+    for (let i = 0; i < incoming.length; i++) {
+      const w = incoming[i];
+      if (!w || !w.awemeId || incomingIds.has(w.awemeId)) {
+        continue;
+      }
+      const prev = existingMap.get(w.awemeId);
+      if (prev) {
+        if (!w.localCoverPath && prev.localCoverPath) {
+          w.localCoverPath = prev.localCoverPath;
+        }
+        if (w.savedAssetIndices.length === 0 && prev.savedAssetIndices.length > 0) {
+          w.savedAssetIndices = prev.savedAssetIndices.slice();
+        }
+        if (!w.savedToGallery && prev.savedToGallery) {
+          w.savedToGallery = true;
+        }
+        if (!w.downloaded && prev.downloaded) {
+          w.downloaded = true;
+          if (!w.sandboxDir && prev.sandboxDir) {
+            w.sandboxDir = prev.sandboxDir;
+          }
+        }
+      }
+      if (w.assets.length > 0) {
+        for (let k = 0; k < w.assets.length; k++) {
+          if (w.savedAssetIndices.indexOf(k) >= 0) {
+            w.assets[k].savedToGallery = true;
+          }
+        }
+        this.writeTextFileAtomicSync(
+          this.workDetailRelPath(w.awemeId),
+          JSON.stringify(this.buildDetailPayload(w))
+        );
+      }
+      incomingIds.add(w.awemeId);
+      front.push(w);
+    }
+
+    if (front.length === 0) {
+      return 0;
+    }
+    const merged: AwemeWork[] = [];
+    for (let i = 0; i < front.length; i++) {
+      merged.push(front[i]);
+    }
+    for (let i = 0; i < existingList.length && merged.length < 200; i++) {
+      if (!incomingIds.has(existingList[i].awemeId)) {
+        merged.push(existingList[i]);
+      }
+    }
+    this.writeTextFileAtomicSync(
+      'gallery_index.json',
+      JSON.stringify(this.buildGalleryIndexEntries(merged))
+    );
+    this.writeTextFileAtomicSync('share_dirty_token.txt', String(Date.now()));
+    return front.length;
+  }
+
+  /** Returns true (and clears the marker) if ShareExtensionAbility updated the gallery on disk. */
+  consumeShareDirtyToken(): boolean {
+    if (!this.filesDir) {
+      return false;
+    }
+    const path = `${this.filesDir}/share_dirty_token.txt`;
+    try {
+      if (!fs.accessSync(path)) {
+        return false;
+      }
+      fs.unlinkSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  appendPendingCacheIds(ids: string[]): void {
+    if (!this.filesDir || ids.length === 0) {
+      return;
+    }
+    const merged: string[] = [];
+    const seen: Set<string> = new Set();
+    const raw = this.readTextFile('pending_cache_queue.json').trim();
+    if (raw) {
+      try {
+        const arr = JSON.parse(raw) as string[];
+        if (Array.isArray(arr)) {
+          for (let i = 0; i < arr.length; i++) {
+            const s = typeof arr[i] === 'string' ? arr[i].trim() : '';
+            if (s && !seen.has(s)) {
+              seen.add(s);
+              merged.push(s);
+            }
+          }
+        }
+      } catch {
+        // ignore corrupt queue
+      }
+    }
+    for (let i = 0; i < ids.length; i++) {
+      const s = ids[i] ? ids[i].trim() : '';
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        merged.push(s);
+      }
+    }
+    this.writeTextFileAtomicSync('pending_cache_queue.json', JSON.stringify(merged));
+  }
+
+  consumePendingCacheIds(): string[] {
+    if (!this.filesDir) {
+      return [];
+    }
+    const path = `${this.filesDir}/pending_cache_queue.json`;
+    const raw = this.readTextFile('pending_cache_queue.json').trim();
+    try {
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+    } catch {
+      // ignore
+    }
+    if (!raw) {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as string[];
+      if (!Array.isArray(arr)) {
+        return [];
+      }
+      const out: string[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const s = typeof arr[i] === 'string' ? arr[i].trim() : '';
+        if (s && out.indexOf(s) < 0) {
+          out.push(s);
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  appendPendingShareText(text: string): void {
+    const clean = text.trim();
+    if (!this.filesDir || !clean) {
+      return;
+    }
+    const list: string[] = [];
+    const raw = this.readTextFile('pending_share_queue.json').trim();
+    if (raw) {
+      try {
+        const arr = JSON.parse(raw) as string[];
+        if (Array.isArray(arr)) {
+          for (let i = 0; i < arr.length; i++) {
+            if (typeof arr[i] === 'string' && arr[i].trim()) {
+              list.push(arr[i].trim());
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (list.indexOf(clean) < 0) {
+      list.push(clean);
+    }
+    this.writeTextFileAtomicSync('pending_share_queue.json', JSON.stringify(list));
+  }
+
+  consumePendingShareTexts(): string[] {
+    if (!this.filesDir) {
+      return [];
+    }
+    const path = `${this.filesDir}/pending_share_queue.json`;
+    const raw = this.readTextFile('pending_share_queue.json').trim();
+    try {
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+    } catch {
+      // ignore
+    }
+    if (!raw) {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as string[];
+      if (!Array.isArray(arr)) {
+        return [];
+      }
+      const out: string[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        if (typeof arr[i] === 'string' && arr[i].trim()) {
+          out.push(arr[i].trim());
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   loadHistory(forceRefresh: boolean = false): DownloadHistoryRecord[] {

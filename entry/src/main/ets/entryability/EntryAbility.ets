@@ -86,7 +86,28 @@ export default class EntryAbility extends UIAbility {
   }
 
   private handleIncomingShareWant(want: Want | undefined): void {
-    if (!want || want.action !== 'ohos.want.action.sendData') {
+    if (!want) {
+      return;
+    }
+    if (want.parameters && want.parameters['fromSharePanel'] === true) {
+      const openTab = typeof want.parameters['openTab'] === 'number'
+        ? (want.parameters['openTab'] as number)
+        : -1;
+      const errMsg = typeof want.parameters['shareErrorMsg'] === 'string'
+        ? (want.parameters['shareErrorMsg'] as string)
+        : '';
+      if (openTab >= 0) {
+        AppStorage.setOrCreate('pendingShareOpenTab', openTab);
+      }
+      if (errMsg.trim().length > 0) {
+        AppStorage.setOrCreate('pendingShareErrorMsg', errMsg.trim());
+      }
+      const prevTick = AppStorage.get<number>('pendingSharedTick') ?? 0;
+      AppStorage.setOrCreate('pendingSharedTick', prevTick + 1);
+      hilog.info(DOMAIN, 'testTag', 'Launched from ShareAbility openTab=%{public}d', openTab);
+      return;
+    }
+    if (want.action !== 'ohos.want.action.sendData') {
       return;
     }
     try {

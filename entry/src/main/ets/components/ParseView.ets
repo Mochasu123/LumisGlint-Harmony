@@ -321,9 +321,6 @@ export struct ParseView {
       }
       return '已入相册';
     }
-    if (w.downloaded) {
-      return '已缓存';
-    }
     return w.durationText;
   }
 

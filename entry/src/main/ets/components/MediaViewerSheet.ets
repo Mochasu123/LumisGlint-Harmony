@@ -101,6 +101,7 @@ export struct MediaViewerSheet {
   @State bgmPlaying: boolean = false;
   @State bgmLoading: boolean = false;
   @State filmstripEdgeOffset: number = 140;
+  @State measuredDimsTick: number = 0;
 
   private swiperController: SwiperController = new SwiperController();
   private thumbScroller: Scroller = new Scroller();
@@ -146,6 +147,10 @@ export struct MediaViewerSheet {
   private baseScale: number = 1.0;
   private basePanX: number = 0;
   private basePanY: number = 0;
+  private pinchCenterX: number = 180;
+  private pinchCenterY: number = 290;
+  private lastDragEndMs: number = 0;
+  private measuredDims: Map<number, string> = new Map();
 
   onClose: () => void = () => {};
   onSaveSelectedToGallery: (
@@ -217,6 +222,8 @@ export struct MediaViewerSheet {
     this.isDraggingFilmstrip = false;
     this.livePhotoCache.clear();
     this.livePrefetching.clear();
+    this.measuredDims.clear();
+    this.measuredDimsTick = 0;
     this.releaseVideoPlayer();
     this.releaseBgmPlayer();
     this.slideSource.setData(this.work.assets);
@@ -1038,49 +1045,79 @@ export struct MediaViewerSheet {
     });
   }
 
-  private zoomGesture(): GestureType {
-    return GestureGroup(
-      GestureMode.Parallel,
-      PinchGesture({ fingers: 2 })
-        .onActionStart(() => {
-          this.baseScale = this.zoomScale;
-          this.basePanX = this.panX;
-          this.basePanY = this.panY;
-        })
-        .onActionUpdate((event: GestureEvent) => {
-          const next = Math.max(0.8, Math.min(MAX_ZOOM, this.baseScale * event.scale));
-          const ratio = this.baseScale > 0 ? next / this.baseScale : 1;
-          this.zoomScale = next;
-          this.panX = this.clampPanX(this.basePanX * ratio, next);
-          this.panY = this.clampPanY(this.basePanY * ratio, next);
-        })
-        .onActionEnd(() => {
-          if (this.zoomScale < 1.02) {
-            this.resetZoom(true);
-          }
-        }),
-      PanGesture({ fingers: 1, distance: 2 })
-        .onActionStart(() => {
-          this.basePanX = this.panX;
-          this.basePanY = this.panY;
-        })
-        .onActionUpdate((event: GestureEvent) => {
-          this.panX = this.clampPanX(this.basePanX + event.offsetX, this.zoomScale);
-          this.panY = this.clampPanY(this.basePanY + event.offsetY, this.zoomScale);
-        }),
-      GestureGroup(
-        GestureMode.Exclusive,
-        TapGesture({ count: 2 })
-          .onAction((event: GestureEvent) => {
-            const f = event.fingerList.length > 0 ? event.fingerList[0] : undefined;
-            this.handleDoubleTap(f ? f.localX : this.stageW / 2, f ? f.localY : this.stageH / 2);
-          }),
-        TapGesture({ count: 1 })
-          .onAction(() => {
-            this.toggleChrome();
-          })
-      )
-    );
+  private onPinchStart(event: GestureEvent): void {
+    this.baseScale = this.zoomScale;
+    this.basePanX = this.panX;
+    this.basePanY = this.panY;
+    const cx = event.pinchCenterX;
+    const cy = event.pinchCenterY;
+    this.pinchCenterX = (cx > 0 && cx < this.stageW) ? cx : this.stageW / 2;
+    this.pinchCenterY = (cy > 0 && cy < this.stageH) ? cy : this.stageH / 2;
+  }
+
+  private onPinchUpdate(event: GestureEvent): void {
+    const next = Math.max(0.85, Math.min(MAX_ZOOM, this.baseScale * event.scale));
+    const ratio = this.baseScale > 0 ? next / this.baseScale : 1;
+    const dx = this.pinchCenterX - this.stageW / 2;
+    const dy = this.pinchCenterY - this.stageH / 2;
+    this.zoomScale = next;
+    this.panX = this.clampPanX(this.basePanX * ratio + dx * (1 - ratio), next);
+    this.panY = this.clampPanY(this.basePanY * ratio + dy * (1 - ratio), next);
+  }
+
+  private onPinchEnd(): void {
+    this.lastDragEndMs = Date.now();
+    if (this.zoomScale < 1.02) {
+      this.resetZoom(true);
+      return;
+    }
+    const cx = this.clampPanX(this.panX, this.zoomScale);
+    const cy = this.clampPanY(this.panY, this.zoomScale);
+    if (Math.abs(cx - this.panX) > 0.5 || Math.abs(cy - this.panY) > 0.5) {
+      this.getUIContext().animateTo({ duration: 200, curve: curves.springMotion(0.35, 0.92) }, () => {
+        this.panX = cx;
+        this.panY = cy;
+      });
+    }
+  }
+
+  private onPanStart(): void {
+    this.basePanX = this.panX;
+    this.basePanY = this.panY;
+  }
+
+  private onPanUpdate(event: GestureEvent): void {
+    if (this.zoomScale <= 1.01) {
+      return;
+    }
+    this.panX = this.clampPanX(this.basePanX + event.offsetX, this.zoomScale);
+    this.panY = this.clampPanY(this.basePanY + event.offsetY, this.zoomScale);
+  }
+
+  private onPanEnd(): void {
+    this.lastDragEndMs = Date.now();
+  }
+
+  private currentResolutionText(): string {
+    const _tick = this.measuredDimsTick;
+    if (_tick < 0) {
+      return '';
+    }
+    if (this.work.mediaType === 'video') {
+      if (this.videoNaturalW > 50 && this.videoNaturalH > 50) {
+        return `${this.videoNaturalW}×${this.videoNaturalH}`;
+      }
+      return this.work.resolution || '';
+    }
+    const cur = this.currentSlideAsset();
+    if (cur && cur.width > 0 && cur.height > 0) {
+      return `${cur.width}×${cur.height}`;
+    }
+    const measured = this.measuredDims.get(this.slideIndex);
+    if (measured) {
+      return measured;
+    }
+    return this.work.resolution || '';
   }
 
   // ---------------------------------------------------------------- chrome & theme tokens
@@ -1196,7 +1233,7 @@ export struct MediaViewerSheet {
   // ---------------------------------------------------------------- builders
 
   @Builder
-  imageSlide(asset: MediaAssetItem, _idx: number) {
+  imageSlide(asset: MediaAssetItem, idx: number) {
     Stack() {
       Image(this.resolveThumbSrc(asset))
         .width('100%')
@@ -1213,9 +1250,114 @@ export struct MediaViewerSheet {
         .sourceSize(viewerSourceSize(asset))
         .interpolation(ImageInterpolation.High)
         .draggable(false)
+        .onComplete((ev) => {
+          if (ev && ev.width > 0 && ev.height > 0 && (asset.width <= 0 || asset.height <= 0)) {
+            const w = Math.round(ev.width);
+            const h = Math.round(ev.height);
+            asset.width = w;
+            asset.height = h;
+            this.measuredDims.set(idx, `${w}×${h}`);
+            this.measuredDimsTick += 1;
+          }
+        })
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  gallerySlide(asset: MediaAssetItem, idx: number) {
+    Stack({ alignContent: Alignment.Center }) {
+      Stack() {
+        if (
+          asset.kind === 'live_photo' &&
+          this.loadedLiveSlideIdx === idx &&
+          this.activeMovingPhoto !== undefined
+        ) {
+          MovingPhotoView({
+            movingPhoto: this.activeMovingPhoto,
+            controller: this.movingPhotoController,
+          })
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Contain)
+            .muted(this.liveMuted)
+            .repeatPlay(this.liveAutoLoop)
+            .onStart(() => {
+              this.livePlaying = true;
+            })
+            .onStop(() => {
+              this.livePlaying = false;
+            })
+            .onFinish(() => {
+              this.livePlaying = false;
+            })
+        } else {
+          this.imageSlide(asset, idx)
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .scale({
+        x: idx === this.slideIndex ? this.zoomScale : 1,
+        y: idx === this.slideIndex ? this.zoomScale : 1,
+      })
+      .translate({
+        x: idx === this.slideIndex ? this.panX : 0,
+        y: idx === this.slideIndex ? this.panY : 0,
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .clip(true)
+    .gesture(
+      GestureGroup(
+        GestureMode.Parallel,
+        PinchGesture({ fingers: 2, distance: 1 })
+          .onActionStart((event: GestureEvent) => {
+            this.onPinchStart(event);
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            this.onPinchUpdate(event);
+          })
+          .onActionEnd(() => {
+            this.onPinchEnd();
+          }),
+        PanGesture({ fingers: 1, distance: 3 })
+          .onActionStart(() => {
+            this.onPanStart();
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            this.onPanUpdate(event);
+          })
+          .onActionEnd(() => {
+            this.onPanEnd();
+          }),
+        GestureGroup(
+          GestureMode.Exclusive,
+          TapGesture({ count: 2, distanceThreshold: 24 })
+            .onAction((event: GestureEvent) => {
+              const f = event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+              const lx = (f && f.localX > 0) ? f.localX : this.stageW / 2;
+              const ly = (f && f.localY > 0) ? f.localY : this.stageH / 2;
+              this.handleDoubleTap(lx, ly);
+            }),
+          TapGesture({ count: 1, distanceThreshold: 12 })
+            .onAction(() => {
+              if (Date.now() - this.lastDragEndMs < 180) {
+                return;
+              }
+              this.toggleChrome();
+            })
+        )
+      )
+    )
+    .onGestureJudgeBegin((info: GestureInfo, _ev: BaseGestureEvent): GestureJudgeResult => {
+      if (info.type === GestureControl.GestureType.PAN_GESTURE && this.zoomScale <= 1.01) {
+        return GestureJudgeResult.REJECT;
+      }
+      return GestureJudgeResult.CONTINUE;
+    })
   }
 
   @Builder
@@ -1796,7 +1938,7 @@ export struct MediaViewerSheet {
       }
 
       // Unified Action Row: Left controls + Right-aligned Save (consistent with top bar)
-      Row({ space: 10 }) {
+      Row({ space: 8 }) {
         if (this.work.mediaType === 'video') {
           Button(`${SPEED_STEPS[this.videoSpeedIdx]}x`)
             .height(38)
@@ -1809,18 +1951,9 @@ export struct MediaViewerSheet {
             .onClick(() => {
               this.cycleVideoSpeed();
             })
-
-          if (this.work.resolution) {
-            Text(this.work.resolution)
-              .fontSize(12)
-              .fontColor(this.fgSecondary())
-              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-              .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.08)')
-              .borderRadius(14)
-          }
         } else if (this.work.assets.length > 1) {
           Button({ type: ButtonType.Capsule }) {
-            Row({ space: 6 }) {
+            Row({ space: 5 }) {
               SymbolGlyph($r('sys.symbol.square_grid_2x2'))
                 .fontSize(15)
                 .fontColor([this.fg()])
@@ -1829,7 +1962,7 @@ export struct MediaViewerSheet {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.fg())
             }
-            .padding({ left: 16, right: 16 })
+            .padding({ left: 12, right: 12 })
           }
           .height(40)
           .backgroundColor(this.pillBg())
@@ -1837,13 +1970,16 @@ export struct MediaViewerSheet {
           .onClick(() => {
             this.openSelectSheet();
           })
-        } else if (this.work.resolution) {
-          Text(this.work.resolution)
+        }
+
+        if (this.currentResolutionText().length > 0) {
+          Text(this.currentResolutionText())
             .fontSize(12)
             .fontColor(this.fgSecondary())
             .padding({ left: 10, right: 10, top: 7, bottom: 7 })
             .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.08)')
             .borderRadius(14)
+            .maxLines(1)
         }
 
         Blank()
@@ -1852,7 +1988,11 @@ export struct MediaViewerSheet {
           Text('点击重存')
             .fontSize(12)
             .fontColor(this.useLightSurface() ? '#0A59F7' : '#7FB0FF')
-        } else if (this.work.mediaType !== 'video' && this.work.assets.length > 1) {
+        } else if (
+          this.work.mediaType !== 'video' &&
+          this.work.assets.length > 1 &&
+          this.currentResolutionText().length === 0
+        ) {
           Text(`第 ${this.slideIndex + 1} 张`)
             .fontSize(12)
             .fontColor(this.fgSecondary())
@@ -2053,59 +2193,12 @@ export struct MediaViewerSheet {
         Stack({ alignContent: Alignment.TopStart }) {
           if (this.work.mediaType === 'video' && this.work.assets.length > 0) {
             this.videoStage()
-          } else if (this.work.assets.length > 0) {
+          } else if (this.work.assets.length === 1) {
+            this.gallerySlide(this.work.assets[0], 0)
+          } else if (this.work.assets.length > 1) {
             Swiper(this.swiperController) {
               LazyForEach(this.slideSource, (asset: MediaAssetItem, idx: number) => {
-                Stack({ alignContent: Alignment.Center }) {
-                  Stack() {
-                    if (
-                      asset.kind === 'live_photo' &&
-                      this.loadedLiveSlideIdx === idx &&
-                      this.activeMovingPhoto !== undefined
-                    ) {
-                      MovingPhotoView({
-                        movingPhoto: this.activeMovingPhoto,
-                        controller: this.movingPhotoController,
-                      })
-                        .width('100%')
-                        .height('100%')
-                        .objectFit(ImageFit.Contain)
-                        .muted(this.liveMuted)
-                        .repeatPlay(this.liveAutoLoop)
-                        .onStart(() => {
-                          this.livePlaying = true;
-                        })
-                        .onStop(() => {
-                          this.livePlaying = false;
-                        })
-                        .onFinish(() => {
-                          this.livePlaying = false;
-                        })
-                    } else {
-                      this.imageSlide(asset, idx)
-                    }
-                  }
-                  .width('100%')
-                  .height('100%')
-                  .scale({
-                    x: idx === this.slideIndex ? this.zoomScale : 1,
-                    y: idx === this.slideIndex ? this.zoomScale : 1,
-                  })
-                  .translate({
-                    x: idx === this.slideIndex ? this.panX : 0,
-                    y: idx === this.slideIndex ? this.panY : 0,
-                  })
-                }
-                .width('100%')
-                .height('100%')
-                .clip(true)
-                .gesture(this.zoomGesture())
-                .onGestureJudgeBegin((info: GestureInfo, _ev: BaseGestureEvent): GestureJudgeResult => {
-                  if (info.type === GestureControl.GestureType.PAN_GESTURE && this.zoomScale <= 1.01) {
-                    return GestureJudgeResult.REJECT;
-                  }
-                  return GestureJudgeResult.CONTINUE;
-                })
+                this.gallerySlide(asset, idx)
               }, (asset: MediaAssetItem, idx: number) => `${this.work.awemeId}_${idx}_${asset.kind}`)
             }
             .width('100%')
@@ -2141,9 +2234,29 @@ export struct MediaViewerSheet {
             .justifyContent(FlexAlign.Center)
           }
 
-          if (this.chromeVisible && this.currentSlideAsset()?.kind === 'live_photo') {
-            this.liveBadge()
+          Row() {
+            if (this.chromeVisible && this.currentSlideAsset()?.kind === 'live_photo') {
+              this.liveBadge()
+            }
+            Blank()
+            if (this.work.mediaType !== 'video' && this.zoomScale > 1.05) {
+              Text(`${this.zoomScale.toFixed(1)}x`)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.fg())
+                .height(30)
+                .padding({ left: 10, right: 10 })
+                .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.90)' : 'rgba(28,28,30,0.72)')
+                .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
+                .borderRadius(15)
+                .margin({ right: 14, top: this.chromeVisible ? 10 : this.topSafeHeight + 10 })
+                .onClick(() => {
+                  this.resetZoom(true);
+                })
+            }
           }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
         }
         .width('100%')
         .layoutWeight(1)

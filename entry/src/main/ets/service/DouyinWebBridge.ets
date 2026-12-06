@@ -220,12 +220,24 @@ export class DouyinWebBridge {
         return;
       }
       try {
-        // Only the signing SDK + device cookies are needed for fetch(); waiting for
-        // readyState === 'complete' meant waiting for the whole video feed to load (~5s).
+        // Wait until the signing SDK (bdms/acrawler) AND device cookies are present AND
+        // window.fetch has been wrapped by the signing SDK (prevents unsigned cold-start 403s).
+        // After 2.8s fall back to s && u so we never stall if Douyin changes fetch wrapping.
+        const elapsed = Date.now() - started;
+        const requireHook = elapsed < 2800 ? 'true' : 'false';
         const res = await this.webController.runJavaScript(
-          '(function(){var s=Boolean(window.bdms||window.byted_acrawler);var c=document.cookie||"";var u=c.indexOf("UIFID")>=0||c.indexOf("s_v_web_id")>=0;return document.readyState!=="loading"&&s&&u;})()'
+          '(function(){var s=Boolean(window.bdms||window.byted_acrawler);' +
+            'var c=document.cookie||"";var u=c.indexOf("UIFID")>=0||c.indexOf("s_v_web_id")>=0;' +
+            'var h=false;try{h=typeof window.fetch==="function"&&String(window.fetch).indexOf("[native code]")<0;}catch(e){}' +
+            `return document.readyState!=="loading"&&s&&u&&(h||!${requireHook});})()`
         );
         if (res === 'true') {
+          if (Date.now() - started < 450) {
+            await this.sleepMs(250);
+            if (gen !== this.loadGeneration || pollSeq !== this.sdkPollSeq) {
+              return;
+            }
+          }
           hilog.info(LOG_DOMAIN, LOG_TAG, 'web SDK ready in %{public}dms', Date.now() - started);
           break;
         }
@@ -328,6 +340,17 @@ export class DouyinWebBridge {
     } catch {
       // web controller may not yet be attached
     }
+  }
+
+  /** Reset readiness when a host Web component (e.g. ShareReceiver) is torn down. */
+  markDetached(): void {
+    this.loadGeneration += 1;
+    this.requestedHomeGen = -1;
+    this.sdkPollSeq += 1;
+    this.sdkPollActive = false;
+    this.pageReady = false;
+    this.lastLoadedUrl = '';
+    this.failPendingForNavigation();
   }
 
   /**
@@ -681,19 +704,62 @@ export class DouyinWebBridge {
       this.refreshBridge();
       await this.ensurePageReady(12000);
     }
-    let res = await this.executeBridgeFetch(relUrl, 14000, allowCaptcha);
-    if (res.errorMsg === 'PAGE_NAVIGATED') {
-      await this.ensurePageReady(12000);
+    const maxAttempts = 3;
+    let res: BridgeFetchResult = new BridgeFetchResult();
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       res = await this.executeBridgeFetch(relUrl, 14000, allowCaptcha);
-    }
-    if (res.errorMsg.indexOf('抖音页面容器尚未就绪') >= 0) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'bridge not ready on %{public}s, refreshing and retrying', path);
-      this.refreshBridge();
-      await this.ensurePageReady(12000);
-      res = await this.executeBridgeFetch(relUrl, 14000, allowCaptcha);
-    } else if (res.errorMsg === 'CAPTCHA_SOLVED_RETRY' && allowCaptcha) {
-      await this.sleepMs(500);
-      res = await this.executeBridgeFetch(relUrl, 14000, true);
+      if (res.errorMsg === 'CAPTCHA_CANCELLED' || res.errorMsg === 'CAPTCHA_REQUIRED') {
+        break;
+      }
+      if (res.httpStatus === 200 && res.text.length > 0 && !res.errorMsg) {
+        break;
+      }
+      if (attempt >= maxAttempts) {
+        break;
+      }
+      if (res.errorMsg === 'CAPTCHA_SOLVED_RETRY' && allowCaptcha) {
+        await this.sleepMs(500);
+        continue;
+      }
+      if (res.errorMsg === 'PAGE_NAVIGATED') {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'retry %{public}d after PAGE_NAVIGATED on %{public}s', attempt, path);
+        await this.ensurePageReady(12000);
+        continue;
+      }
+      if (res.errorMsg.indexOf('抖音页面容器尚未就绪') >= 0) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'bridge not ready on %{public}s, refreshing and retrying', path);
+        this.refreshBridge();
+        await this.ensurePageReady(12000);
+        continue;
+      }
+      const errLow = (res.errorMsg || '').toLowerCase();
+      const isTransient =
+        errLow.indexOf('failed to fetch') >= 0 ||
+        errLow.indexOf('load failed') >= 0 ||
+        errLow.indexOf('network') >= 0 ||
+        errLow.indexOf('aborted') >= 0 ||
+        res.httpStatus === 403 ||
+        (res.httpStatus === 200 && res.text.length === 0);
+      if (isTransient) {
+        hilog.warn(
+          LOG_DOMAIN,
+          LOG_TAG,
+          'transient error (status=%{public}d err=%{public}s) on %{public}s, auto-retry %{public}d/%{public}d',
+          res.httpStatus,
+          res.errorMsg || '-',
+          path,
+          attempt,
+          maxAttempts - 1
+        );
+        if (attempt === 2) {
+          this.refreshBridge();
+        } else {
+          await this.sleepMs(650);
+        }
+        await this.ensurePageReady(12000);
+        continue;
+      }
+      break;
     }
     const outcome = new JsonFetchOutcome();
     outcome.httpStatus = res.httpStatus;
