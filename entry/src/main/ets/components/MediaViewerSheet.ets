@@ -15,6 +15,10 @@ import {
   thumbSourceSize,
   viewerSourceSize,
 } from '../utils/MediaUrls';
+import {
+  springBadgeTransition,
+  springSheetSlideUpTransition,
+} from '../utils/ThemeAndSpring';
 
 const MAX_ZOOM = 5.0;
 const DOUBLE_TAP_ZOOM = 2.5;
@@ -991,7 +995,7 @@ export struct MediaViewerSheet {
       return;
     }
     if (animated) {
-      this.getUIContext().animateTo({ duration: 260, curve: curves.springMotion(0.35, 0.92) }, () => {
+      this.getUIContext().animateTo({ curve: curves.springMotion(0.32, 0.94) }, () => {
         this.zoomScale = 1;
         this.panX = 0;
         this.panY = 0;
@@ -1038,7 +1042,7 @@ export struct MediaViewerSheet {
     const target = DOUBLE_TAP_ZOOM;
     const nx = this.clampPanX((this.stageW / 2 - localX) * (target - 1), target);
     const ny = this.clampPanY((this.stageH / 2 - localY) * (target - 1), target);
-    this.getUIContext().animateTo({ duration: 280, curve: curves.springMotion(0.35, 0.9) }, () => {
+    this.getUIContext().animateTo({ curve: curves.springMotion(0.36, 0.80) }, () => {
       this.zoomScale = target;
       this.panX = nx;
       this.panY = ny;
@@ -2177,7 +2181,7 @@ export struct MediaViewerSheet {
       bottom: Math.max(20, this.bottomSafeHeight + 14),
     })
     .backgroundColor(this.lightTheme() ? '#F7F8FA' : '#0B0B0D')
-    .transition(TransitionEffect.move(TransitionEdge.BOTTOM).combine(TransitionEffect.OPACITY))
+    .transition(springSheetSlideUpTransition())
   }
 
   build() {
@@ -2207,7 +2211,8 @@ export struct MediaViewerSheet {
             .indicator(false)
             .loop(false)
             .disableSwipe(this.zoomScale > 1.01)
-            .curve(curves.interpolatingSpring(0, 1, 228, 30))
+            .duration(360)
+            .curve(curves.interpolatingSpring(0, 1, 155, 25))
             .onAnimationStart((_index: number, targetIndex: number) => {
               this.onSlideChanged(targetIndex);
               if (!this.isDraggingFilmstrip && this.filmstripReady) {
@@ -2250,6 +2255,7 @@ export struct MediaViewerSheet {
                 .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
                 .borderRadius(15)
                 .margin({ right: 14, top: this.chromeVisible ? 10 : this.topSafeHeight + 10 })
+                .transition(springBadgeTransition())
                 .onClick(() => {
                   this.resetZoom(true);
                 })

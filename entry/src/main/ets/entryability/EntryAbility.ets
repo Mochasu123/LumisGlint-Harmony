@@ -25,22 +25,22 @@ const DOMAIN = 0x0000;
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
 
-  private loadSavedThemeMode(): string {
+  private loadSavedThemePrefs(): [string, boolean] {
     try {
       const target = `${this.context.filesDir}/app_prefs.json`;
       if (!fs.accessSync(target)) {
-        return 'system';
+        return ['system', false];
       }
       const raw = fs.readTextSync(target);
       const obj = JSON.parse(raw) as Record<string, Object>;
-      const mode = typeof obj['themeMode'] === 'string' ? (obj['themeMode'] as string) : 'system';
-      if (mode === 'light' || mode === 'dark') {
-        return mode;
-      }
+      const modeRaw = typeof obj['themeMode'] === 'string' ? (obj['themeMode'] as string) : 'system';
+      const mode = (modeRaw === 'light' || modeRaw === 'dark') ? modeRaw : 'system';
+      const paperGlow = obj['paperGlow'] === true;
+      return [mode, paperGlow];
     } catch {
       // default to system
     }
-    return 'system';
+    return ['system', false];
   }
 
   private applyAppColorMode(themeMode: string): void {
@@ -60,13 +60,15 @@ export default class EntryAbility extends UIAbility {
   private syncThemeFromColorMode(colorMode: ConfigurationConstant.ColorMode | undefined): void {
     const isDark = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate('isDarkMode', isDark);
+    const paperGlowPref = AppStorage.get<boolean>('paperGlowPref') === true;
+    AppStorage.setOrCreate('paperThemeActive', !isDark && paperGlowPref);
     if (this.mainWindow) {
       try {
         void this.mainWindow.setWindowSystemBarProperties({
           statusBarColor: '#00000000',
-          statusBarContentColor: isDark ? '#FFFFFF' : '#111827',
+          statusBarContentColor: isDark ? '#FFFFFF' : (paperGlowPref ? '#24201C' : '#111827'),
           navigationBarColor: '#00000000',
-          navigationBarContentColor: isDark ? '#FFFFFF' : '#111827',
+          navigationBarContentColor: isDark ? '#FFFFFF' : (paperGlowPref ? '#24201C' : '#111827'),
         });
       } catch {
         // ignore if window already destroyed
@@ -140,8 +142,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    const savedMode = this.loadSavedThemeMode();
-    this.applyAppColorMode(savedMode);
+    const saved = this.loadSavedThemePrefs();
+    AppStorage.setOrCreate('paperGlowPref', saved[1]);
+    this.applyAppColorMode(saved[0]);
     this.syncThemeFromColorMode(this.context.config?.colorMode);
     this.handleIncomingShareWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');

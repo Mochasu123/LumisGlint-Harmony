@@ -1,6 +1,6 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { SymbolGlyphModifier, uiMaterial } from '@kit.ArkUI';
+import { SymbolGlyphModifier, uiMaterial, window } from '@kit.ArkUI';
 import { HdsTabs, HdsTabsController, hdsMaterial } from '@kit.UIDesignKit';
 import app from '@system.app';
 import {
@@ -15,6 +15,7 @@ import {
   MediaAssetItem,
   ThemeMode,
   ToastKind,
+  WorkSortMode,
 } from '../model/DouyinModels';
 import { DouyinWebBridge } from '../service/DouyinWebBridge';
 import { MediaDownloadService } from '../service/MediaDownloadService';
@@ -26,11 +27,21 @@ import {
   resolveShortUrl,
 } from '../utils/UrlParser';
 import { ParseView } from '../components/ParseView';
+import { DouyinFeedView } from '../components/DouyinFeedView';
 import { CommentImageLightbox, CommentsView } from '../components/CommentsView';
 import { HistoryView } from '../components/HistoryView';
 import { SettingsView } from '../components/SettingsView';
 import { MediaViewerSheet } from '../components/MediaViewerSheet';
 import { AuthorProfileSheet } from '../components/AuthorProfileSheet';
+import { PaperAmbientBackdrop } from '../components/SpringPaperEffects';
+import {
+  PAPER_BG_BASE,
+  PAPER_DOCK_MASK,
+  SPRING_SPLASH_REVEAL,
+  springModalTransition,
+  springSheetSlideUpTransition,
+  springToastTransition,
+} from '../utils/ThemeAndSpring';
 
 const COOKIE_REVERIFY_INTERVAL_MS = 15 * 24 * 60 * 60 * 1000;
 /** Pixel size of resources/base/media/startIcon.png (the system start window centers it 1:1). */
@@ -60,7 +71,8 @@ struct Index {
 
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
-  @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('isDarkMode') @Watch('onDarkModeChanged') isDarkMode: boolean = false;
+  @StorageProp('paperThemeActive') paperTheme: boolean = false;
   @StorageProp('pendingSharedTick') @Watch('onPendingShareChanged') pendingSharedTick: number = 0;
   @State tabMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.ADAPTIVE;
   @State tabMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
@@ -113,6 +125,10 @@ struct Index {
   @State bridgeMounted: boolean = false;
   @State clipboardCheckTick: number = 0;
   @State backgroundCaching: boolean = false;
+  @State galleryFeedMode: boolean = false;
+  @State galleryFeedFilterIdx: number = 0;
+  @State galleryFeedSortMode: WorkSortMode = 'parsed';
+  @State pageForeground: boolean = true;
   private cacheDir: string = '';
   private toastTimerId: number = -1;
   private splashIconVp: number = 88;
@@ -158,6 +174,7 @@ struct Index {
     this.storage.init(ctx.filesDir);
     this.works = this.storage.loadWorkspaceWorks();
     this.preferences = this.storage.loadPreferences();
+    this.syncPaperThemeStorage();
     this.applyThemeMode(this.preferences.themeMode);
     this.savedCookiePreview = this.storage.loadSavedCookies();
     this.bridge.setCaptchaListener((visible: boolean) => {
@@ -206,8 +223,7 @@ struct Index {
       return;
     }
     this.getUIContext().animateTo({
-      duration: 420,
-      curve: Curve.FastOutSlowIn,
+      curve: SPRING_SPLASH_REVEAL,
       onFinish: () => {
         this.splashVisible = false;
         // Mount the hidden ArkWeb bridge only after the reveal animation: creating the
@@ -233,11 +249,16 @@ struct Index {
   }
 
   onPageShow(): void {
+    this.pageForeground = true;
     // Returning from Douyin after "复制链接" or ShareExtensionAbility:
     // sync any works written by `:share` and light up the paste button if a URL is waiting.
     this.clipboardCheckTick += 1;
     this.syncCrossProcessShareQueues();
     this.consumePendingShare();
+  }
+
+  onPageHide(): void {
+    this.pageForeground = false;
   }
 
   onPendingShareChanged(): void {
@@ -286,6 +307,7 @@ struct Index {
       AppStorage.setOrCreate('pendingShareOpenTab', -1);
       this.viewerWork = null;
       this.authorSheetVisible = false;
+      this.setGalleryFeedMode(false);
       this.tabsController.changeIndex(openTab);
       this.currentTabIndex = openTab;
     }
@@ -306,6 +328,7 @@ struct Index {
     }
     this.viewerWork = null;
     this.authorSheetVisible = false;
+    this.setGalleryFeedMode(false);
     this.tabsController.changeIndex(0);
     this.currentTabIndex = 0;
     void this.handleParseLinks(shared, false);
@@ -326,9 +349,50 @@ struct Index {
     }
     if (this.authorSheetVisible) {
       this.authorSheetVisible = false;
+      this.syncOverlaySystemBar();
+      return true;
+    }
+    if (this.galleryFeedMode) {
+      this.setGalleryFeedMode(false);
       return true;
     }
     return false;
+  }
+
+  private syncOverlaySystemBar(): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      window.getLastWindow(ctx).then((win: window.Window) => {
+        const useWhiteIcons = this.isDarkMode || (this.galleryFeedMode && !this.authorSheetVisible);
+        const barContentColor = useWhiteIcons
+          ? '#FFFFFF'
+          : (this.paperTheme ? '#24201C' : '#111827');
+        void win.setWindowSystemBarProperties({
+          statusBarColor: '#00000000',
+          statusBarContentColor: barContentColor,
+          navigationBarColor: '#00000000',
+          navigationBarContentColor: barContentColor,
+        });
+      }).catch(() => {
+        // ignore
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  private setGalleryFeedMode(active: boolean): void {
+    this.galleryFeedMode = active;
+    this.syncOverlaySystemBar();
+  }
+
+  onDarkModeChanged(): void {
+    this.syncPaperThemeStorage();
+  }
+
+  private syncPaperThemeStorage(): void {
+    AppStorage.setOrCreate('paperGlowPref', this.preferences.paperGlow);
+    AppStorage.setOrCreate('paperThemeActive', !this.isDarkMode && this.preferences.paperGlow);
   }
 
   private applyThemeMode(mode: ThemeMode): void {
@@ -343,6 +407,11 @@ struct Index {
       ctx.getApplicationContext().setColorMode(colorMode);
     } catch {
       // ignore unsupported platform
+    }
+    if (mode === 'light') {
+      AppStorage.setOrCreate('paperThemeActive', this.preferences.paperGlow);
+    } else if (mode === 'dark') {
+      AppStorage.setOrCreate('paperThemeActive', false);
     }
   }
 
@@ -960,6 +1029,7 @@ struct Index {
     }
     this.viewerWork = null;
     this.authorSheetVisible = true;
+    this.syncOverlaySystemBar();
     this.authorTargetSecUid = secUid;
     this.authorFallbackName = name;
     this.authorFallbackAvatar = avatar;
@@ -1026,6 +1096,9 @@ struct Index {
   private openCommentsForAweme(awemeId: string): void {
     this.viewerWork = null;
     this.authorSheetVisible = false;
+    if (this.galleryFeedMode) {
+      this.setGalleryFeedMode(false);
+    }
     this.commentTargetId = awemeId;
     this.tabsController.changeIndex(1);
     this.currentTabIndex = 1;
@@ -1494,6 +1567,13 @@ struct Index {
       .hitTestBehavior(this.captchaOverlayVisible ? HitTestMode.Default : HitTestMode.None)
       }
 
+      // Optional "棉纸暖白 (Paper)" static radial glow backdrop (0% idle CPU; hidden in Douyin feed)
+      if (this.paperTheme && !this.galleryFeedMode) {
+        PaperAmbientBackdrop()
+          .zIndex(0)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 280, curve: Curve.EaseInOut }))
+      }
+
       // Main 4-Tab Workspace with official HarmonyOS 沉浸光感 floating bar
       HdsTabs({ controller: this.tabsController }) {
         TabContent() {
@@ -1537,6 +1617,11 @@ struct Index {
             onOpenSettings: () => {
               this.tabsController.changeIndex(3);
               this.currentTabIndex = 3;
+            },
+            onEnterFeedMode: (filterIdx: number, sortMode: WorkSortMode) => {
+              this.galleryFeedFilterIdx = filterIdx;
+              this.galleryFeedSortMode = sortMode;
+              this.setGalleryFeedMode(true);
             },
             onShowToast: (kind: ToastKind, msg: string) => {
               this.showToast(kind, msg);
@@ -1636,6 +1721,7 @@ struct Index {
             onUpdatePrefs: (prefs: AppPreferences) => {
               this.preferences = prefs;
               this.storage.savePreferences(prefs);
+              this.syncPaperThemeStorage();
             },
             onThemeModeChange: (mode: ThemeMode) => {
               this.applyThemeMode(mode);
@@ -1669,12 +1755,14 @@ struct Index {
       .barPosition(BarPosition.End)
       .barOverlap(true)
       .scrollable(true)
-      .animationDuration(280)
+      .animationDuration(380)
       .barFloatingStyle({
         barBottomMargin: this.bottomSafeHeight > 0 ? this.bottomSafeHeight : 16,
         adaptToHandedness: true,
         gradientMask: {
-          maskColor: this.isDarkMode ? '#99000000' : '#CCF1F3F5',
+          maskColor: this.isDarkMode
+            ? '#99000000'
+            : (this.paperTheme ? PAPER_DOCK_MASK : '#CCF1F3F5'),
           maskHeight: (this.bottomSafeHeight > 0 ? this.bottomSafeHeight : 16) + 74,
         },
         systemMaterialEffect: {
@@ -1691,6 +1779,52 @@ struct Index {
         hilog.info(0x0000, 'DouyinTabs', 'Tab switched to index=%{public}d', idx);
       })
 
+      // Full-Screen Immersive Douyin Feed Overlay (completely hides bottom HdsTabs dock)
+      if (this.galleryFeedMode) {
+        Column() {
+          DouyinFeedView({
+            works: this.works,
+            initialFilterIndex: this.galleryFeedFilterIdx,
+            initialSortMode: this.galleryFeedSortMode,
+            isActive: this.pageForeground &&
+              this.viewerWork === null &&
+              !this.authorSheetVisible &&
+              this.commentPreviewImage === null,
+            busySavingGallery: this.viewerBusyGallery,
+            savedUpdateTick: this.gallerySaveTick,
+            onExitFeed: () => {
+              this.setGalleryFeedMode(false);
+            },
+            onHydrateWork: (w: AwemeWork): AwemeWork => {
+              return this.storage.hydrateWorkDetail(w);
+            },
+            onRefreshWork: async (w: AwemeWork): Promise<AwemeWork | null> => {
+              return await this.handleRefreshWork(w);
+            },
+            onSaveSelectedToGallery: (
+              ctx: common.UIAbilityContext,
+              w: AwemeWork,
+              indices: number[]
+            ) => {
+              void this.handleSaveSelectedAssetsToGallery(ctx, w, indices);
+            },
+            onOpenViewer: (w: AwemeWork) => {
+              this.openViewerForWork(w);
+            },
+            onOpenComments: (w: AwemeWork) => {
+              this.openCommentsForAweme(w.awemeId);
+            },
+            onOpenAuthor: (w: AwemeWork) => {
+              void this.handleOpenAuthorProfile(w.authorSecUid, w.authorName, w.authorAvatarUrl);
+            },
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .zIndex(30)
+        .transition(springModalTransition())
+      }
+
       // Author Profile Modal Sheet
       if (this.authorSheetVisible) {
         Column() {
@@ -1704,6 +1838,7 @@ struct Index {
             errorMsg: this.authorErrorMsg,
             onClose: () => {
               this.authorSheetVisible = false;
+              this.syncOverlaySystemBar();
             },
             onOpenWork: (w: AwemeWork) => {
               this.openViewerForWork(w);
@@ -1727,6 +1862,7 @@ struct Index {
         .width('100%')
         .height('100%')
         .zIndex(40)
+        .transition(springSheetSlideUpTransition())
       }
 
       // Interactive Media Viewer Modal
@@ -1773,11 +1909,7 @@ struct Index {
         .width('100%')
         .height('100%')
         .zIndex(50)
-        .transition(
-          TransitionEffect.OPACITY
-            .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }))
-            .animation({ duration: 220, curve: Curve.FastOutSlowIn })
-        )
+        .transition(springModalTransition())
       }
 
       // Full-Screen Swipeable Comment Image Lightbox (above floating HdsTabs)
@@ -1799,6 +1931,7 @@ struct Index {
         .width('100%')
         .height('100%')
         .zIndex(55)
+        .transition(springModalTransition())
       }
 
       // Top Semantic Toast Banner
@@ -1831,6 +1964,7 @@ struct Index {
         }))
         .margin({ top: this.topSafeHeight + 8, left: 16, right: 16 })
         .zIndex(100)
+        .transition(springToastTransition())
         .onClick(() => {
           this.toastText = '';
         })
@@ -1862,7 +1996,7 @@ struct Index {
         .width('100%')
         .height('100%')
         .alignContent(Alignment.Center)
-        .backgroundColor($r('app.color.start_window_background'))
+        .backgroundColor(this.paperTheme ? PAPER_BG_BASE : $r('app.color.start_window_background'))
         .opacity(this.splashExiting ? 0 : 1)
         .hitTestBehavior(this.splashExiting ? HitTestMode.None : HitTestMode.Default)
         .zIndex(300)
@@ -1870,6 +2004,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.page_bg'))
+    .backgroundColor(this.paperTheme ? PAPER_BG_BASE : $r('app.color.page_bg'))
   }
 }

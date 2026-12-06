@@ -1,4 +1,4 @@
-import { curves, SymbolGlyphModifier, uiMaterial } from '@kit.ArkUI';
+import { curves, LengthMetrics, SymbolGlyphModifier, uiMaterial } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   AccountStatus,
@@ -11,6 +11,23 @@ import { ArrayDataSource } from '../utils/ArrayDataSource';
 import { formatCompactCount } from '../utils/JsonHelper';
 import { gridCoverUrl } from '../utils/MediaUrls';
 import { extractUrlsFromText } from '../utils/UrlParser';
+import { SpringTouchCard } from './SpringPaperEffects';
+import {
+  PAPER_BORDER,
+  PAPER_CAPSULE_BG,
+  PAPER_CARD_SOLID,
+  PAPER_SHADOW_FLOAT,
+  SPRING_POP_IN,
+  springBadgeTransition,
+  springToolbarTransition,
+  themeCardBg,
+  themeCardShadow,
+  themeInputBg,
+  themePillBg,
+  themeTextPrimary,
+  themeTextSecondary,
+  themeTextTertiary,
+} from '../utils/ThemeAndSpring';
 
 const FILTER_TYPES: WorkFilterType[] = ['all', 'video', 'gallery', 'live_photo', 'unsaved'];
 const FILTER_LABELS: string[] = ['全部', '视频', '图文', '实况', '未存'];
@@ -20,6 +37,7 @@ export struct ParseView {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('paperThemeActive') paperTheme: boolean = false;
 
   @State linkInput: string = '';
   @State filterIndex: number = 0;
@@ -48,6 +66,7 @@ export struct ParseView {
   private galleryScroller: Scroller = new Scroller();
   private liveScroller: Scroller = new Scroller();
   private unsavedScroller: Scroller = new Scroller();
+  private filterChipScroller: Scroller = new Scroller();
   private categorySwiperController: SwiperController = new SwiperController();
   private sources: ArrayDataSource<AwemeWork>[] = [
     new ArrayDataSource<AwemeWork>(),
@@ -68,6 +87,7 @@ export struct ParseView {
   onBatchDownload: (works: AwemeWork[]) => void = (_list: AwemeWork[]) => {};
   onClearWorkspace: () => void = () => {};
   onOpenSettings: () => void = () => {};
+  onEnterFeedMode: (filterIdx: number, sortMode: WorkSortMode) => void = () => {};
   onShowToast: (kind: ToastKind, msg: string) => void = (_k: ToastKind, _m: string) => {};
 
   aboutToAppear(): void {
@@ -422,136 +442,137 @@ export struct ParseView {
 
   @Builder
   workCard(w: AwemeWork) {
-    Column() {
-      Stack({ alignContent: Alignment.TopStart }) {
-        Image(gridCoverUrl(w))
+    SpringTouchCard() {
+      Column() {
+        Stack({ alignContent: Alignment.TopStart }) {
+          Image(gridCoverUrl(w))
+            .width('100%')
+            .aspectRatio(0.75)
+            .objectFit(ImageFit.Cover)
+            .autoResize(true)
+            .backgroundColor(themeInputBg(this.paperTheme))
+            .draggable(false)
+
+          if (this.batchMode) {
+            Checkbox({ name: w.awemeId, group: 'parse_works' })
+              .select(this.isSelected(w.awemeId))
+              .selectedColor($r('app.color.accent'))
+              .width(20)
+              .height(20)
+              .margin(8)
+              .onChange(() => {
+                this.toggleSelected(w.awemeId);
+              })
+          }
+
+          Row({ space: 4 }) {
+            Blank()
+            if (w.mediaType === 'gallery' && (w.hasMusic || (w.musicUrls?.length ?? 0) > 0 || (w.localMusicPath?.length ?? 0) > 0)) {
+              Row() {
+                SymbolGlyph($r('sys.symbol.music_fill'))
+                  .fontSize(11)
+                  .fontColor([Color.White])
+              }
+              .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+              .backgroundColor('rgba(17,24,39,0.72)')
+              .borderRadius(10)
+            }
+            Text(this.badgeLabel(w))
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+              .backgroundColor(w.isLivePhoto ? 'rgba(245,158,11,0.92)' : 'rgba(17,24,39,0.72)')
+              .borderRadius(10)
+          }
+          .width('100%')
+          .padding(8)
+          .hitTestBehavior(HitTestMode.None)
+
+          Column() {
+            Blank()
+            Row() {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.heart'))
+                  .fontSize(10)
+                  .fontColor([Color.White])
+                Text(formatCompactCount(w.likeCount))
+                  .fontSize(10)
+                  .fontColor(Color.White)
+              }
+              Blank()
+              Text(this.bottomOverlayText(w))
+                .fontSize(10)
+                .fontColor(this.savedAssetsCount(w) > 0 ? '#6EE7B7' : Color.White)
+            }
+            .width('100%')
+            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: [['rgba(0,0,0,0)', 0.0], ['rgba(0,0,0,0.62)', 1.0]],
+            })
+          }
           .width('100%')
           .aspectRatio(0.75)
-          .objectFit(ImageFit.Cover)
-          .autoResize(true)
-          .backgroundColor($r('app.color.input_bg'))
-          .draggable(false)
-
-        if (this.batchMode) {
-          Checkbox({ name: w.awemeId, group: 'parse_works' })
-            .select(this.isSelected(w.awemeId))
-            .selectedColor($r('app.color.accent'))
-            .width(20)
-            .height(20)
-            .margin(8)
-            .onChange(() => {
-              this.toggleSelected(w.awemeId);
-            })
+          .hitTestBehavior(HitTestMode.None)
         }
+        .onClick(() => {
+          this.handleCardTap(w);
+        })
 
-        Row({ space: 4 }) {
-          Blank()
-          if (w.mediaType === 'gallery' && (w.hasMusic || (w.musicUrls?.length ?? 0) > 0 || (w.localMusicPath?.length ?? 0) > 0)) {
-            Row() {
-              SymbolGlyph($r('sys.symbol.music_fill'))
-                .fontSize(11)
-                .fontColor([Color.White])
-            }
-            .padding({ left: 6, right: 6, top: 3, bottom: 3 })
-            .backgroundColor('rgba(17,24,39,0.72)')
-            .borderRadius(10)
-          }
-          Text(this.badgeLabel(w))
-            .fontSize(10)
+        Column({ space: 4 }) {
+          Text(w.title || '无标题')
+            .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Color.White)
-            .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-            .backgroundColor(w.isLivePhoto ? 'rgba(245,158,11,0.92)' : 'rgba(17,24,39,0.72)')
-            .borderRadius(10)
-        }
-        .width('100%')
-        .padding(8)
-        .hitTestBehavior(HitTestMode.None)
+            .fontColor(themeTextPrimary(this.paperTheme))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .onClick(() => {
+              this.handleCardTap(w);
+            })
 
-        Column() {
-          Blank()
-          Row() {
-            Row({ space: 3 }) {
-              SymbolGlyph($r('sys.symbol.heart'))
-                .fontSize(10)
-                .fontColor([Color.White])
-              Text(formatCompactCount(w.likeCount))
-                .fontSize(10)
-                .fontColor(Color.White)
+          Row({ space: 6 }) {
+            Text(`@${w.authorName}`)
+              .fontSize(11)
+              .fontColor($r('app.color.accent'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .onClick(() => {
+                this.onOpenAuthor(w);
+              })
+
+            if (w.commentCount > 0) {
+              Row({ space: 2 }) {
+                SymbolGlyph($r('sys.symbol.message'))
+                  .fontSize(11)
+                  .fontColor([themeTextTertiary(this.paperTheme)])
+                Text(formatCompactCount(w.commentCount))
+                  .fontSize(10)
+                  .fontColor(themeTextTertiary(this.paperTheme))
+              }
+              .onClick(() => {
+                this.onOpenComments(w);
+              })
             }
-            Blank()
-            Text(this.bottomOverlayText(w))
-              .fontSize(10)
-              .fontColor(this.savedAssetsCount(w) > 0 ? '#6EE7B7' : Color.White)
           }
           .width('100%')
-          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-          .linearGradient({
-            direction: GradientDirection.Bottom,
-            colors: [['rgba(0,0,0,0)', 0.0], ['rgba(0,0,0,0.62)', 1.0]],
-          })
         }
+        .padding({ left: 10, right: 10, top: 8, bottom: 10 })
         .width('100%')
-        .aspectRatio(0.75)
-        .hitTestBehavior(HitTestMode.None)
+        .alignItems(HorizontalAlign.Start)
       }
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-      .onClick(() => {
-        this.handleCardTap(w);
-      })
-
-      Column({ space: 4 }) {
-        Text(w.title || '无标题')
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.text_primary'))
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .onClick(() => {
-            this.handleCardTap(w);
-          })
-
-        Row({ space: 6 }) {
-          Text(`@${w.authorName}`)
-            .fontSize(11)
-            .fontColor($r('app.color.accent'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-            .onClick(() => {
-              this.onOpenAuthor(w);
-            })
-
-          if (w.commentCount > 0) {
-            Row({ space: 2 }) {
-              SymbolGlyph($r('sys.symbol.message'))
-                .fontSize(11)
-                .fontColor([$r('app.color.text_tertiary')])
-              Text(formatCompactCount(w.commentCount))
-                .fontSize(10)
-                .fontColor($r('app.color.text_tertiary'))
-            }
-            .onClick(() => {
-              this.onOpenComments(w);
-            })
-          }
-        }
-        .width('100%')
-      }
-      .padding({ left: 10, right: 10, top: 8, bottom: 10 })
       .width('100%')
-      .alignItems(HorizontalAlign.Start)
+      .backgroundColor(themeCardBg(this.paperTheme))
+      .borderRadius(16)
+      .clip(true)
+      .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
+      .border({
+        width: this.isSelected(w.awemeId) ? 2 : (this.paperTheme ? 0.75 : 0),
+        color: this.isSelected(w.awemeId) ? $r('app.color.accent') : PAPER_BORDER,
+      })
+      .bindContextMenu(this.cardContextMenu(w), ResponseType.LongPress)
     }
-    .width('100%')
-    .backgroundColor($r('app.color.card_bg'))
-    .borderRadius(16)
-    .clip(true)
-    .shadow({ radius: 8, color: this.isDarkMode ? 'rgba(0,0,0,0.3)' : 'rgba(15,23,42,0.04)', offsetY: 2 })
-    .border({
-      width: this.isSelected(w.awemeId) ? 2 : 0,
-      color: $r('app.color.accent'),
-    })
-    .bindContextMenu(this.cardContextMenu(w), ResponseType.LongPress)
   }
 
   @Builder
@@ -666,14 +687,14 @@ export struct ParseView {
             Text('画廊')
               .fontSize(22)
               .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
+              .fontColor(themeTextPrimary(this.paperTheme))
             if (this.works.length > 0) {
               Text(`${this.works.length}`)
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_secondary'))
+                .fontColor(themeTextSecondary(this.paperTheme))
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                .backgroundColor($r('app.color.pill_bg'))
+                .backgroundColor(themePillBg(this.paperTheme))
                 .borderRadius(10)
             }
           }
@@ -681,16 +702,38 @@ export struct ParseView {
           Blank()
 
           if (this.works.length > 0) {
+            Button({ type: ButtonType.Capsule }) {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.play_square'))
+                  .fontSize(13)
+                  .fontColor([$r('app.color.accent')])
+                Text('刷抖音')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.accent'))
+                  .maxLines(1)
+              }
+              .padding({ left: 9, right: 10 })
+            }
+            .height(32)
+            .backgroundColor($r('app.color.accent_soft'))
+            .flexShrink(0)
+            .onClick(() => {
+              this.onEnterFeedMode(this.filterIndex, this.sortMode);
+            })
+
             Button({ type: ButtonType.Circle }) {
               SymbolGlyph($r('sys.symbol.magnifyingglass'))
                 .fontSize(15)
-                .fontColor([this.searchOpen || this.searchKeyword ? $r('app.color.accent') : $r('app.color.text_primary')])
+                .fontColor([this.searchOpen || this.searchKeyword ? $r('app.color.accent') : themeTextPrimary(this.paperTheme)])
             }
             .width(32)
             .height(32)
-            .backgroundColor(this.searchOpen || this.searchKeyword ? $r('app.color.accent_soft') : $r('app.color.card_bg'))
+            .backgroundColor(this.searchOpen || this.searchKeyword ? $r('app.color.accent_soft') : themeCardBg(this.paperTheme))
+            .border({ width: this.paperTheme && !(this.searchOpen || this.searchKeyword) ? 0.75 : 0, color: PAPER_BORDER })
+            .flexShrink(0)
             .onClick(() => {
-              this.getUIContext().animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, () => {
+              this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
                 this.searchOpen = !this.searchOpen;
                 if (!this.searchOpen && this.searchKeyword) {
                   this.searchKeyword = '';
@@ -700,18 +743,21 @@ export struct ParseView {
             })
 
             Button({ type: ButtonType.Capsule }) {
-              Row({ space: 4 }) {
+              Row({ space: 3 }) {
                 SymbolGlyph($r('sys.symbol.sort'))
                   .fontSize(13)
-                  .fontColor([$r('app.color.text_primary')])
+                  .fontColor([themeTextPrimary(this.paperTheme)])
                 Text(this.sortLabel())
                   .fontSize(11)
-                  .fontColor($r('app.color.text_primary'))
+                  .fontColor(themeTextPrimary(this.paperTheme))
+                  .maxLines(1)
               }
-              .padding({ left: 9, right: 9 })
+              .padding({ left: 8, right: 9 })
             }
             .height(32)
-            .backgroundColor($r('app.color.card_bg'))
+            .backgroundColor(themeCardBg(this.paperTheme))
+            .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+            .flexShrink(0)
             .bindMenu(this.sortMenu())
           }
 
@@ -784,9 +830,10 @@ export struct ParseView {
           .width('100%')
           .height(38)
           .padding({ left: 12, right: 10 })
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .borderRadius(19)
-          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -8 })))
+          .transition(springToolbarTransition())
         }
 
         // Active Author Filter Banner
@@ -815,52 +862,65 @@ export struct ParseView {
           .padding({ left: 12, right: 12, top: 7, bottom: 7 })
           .backgroundColor($r('app.color.accent_soft'))
           .borderRadius(12)
+          .transition(springToolbarTransition())
         }
 
         // Filter Chips & Batch Toggle Row
-        Row({ space: 6 }) {
-          Scroll() {
+        Row({ space: 8 }) {
+          Scroll(this.filterChipScroller) {
             Row({ space: 6 }) {
               ForEach([0, 1, 2, 3, 4], (idx: number) => {
-                Button(
-                  this.catCounts[idx] > 0 && idx > 0
-                    ? `${FILTER_LABELS[idx]} ${this.catCounts[idx]}`
-                    : FILTER_LABELS[idx]
-                )
-                  .height(30)
-                  .fontSize(12)
-                  .fontWeight(this.filterIndex === idx ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.filterIndex === idx ? Color.White : $r('app.color.text_secondary'))
-                  .backgroundColor(this.filterIndex === idx ? $r('app.color.accent') : $r('app.color.card_bg'))
-                  .borderRadius(15)
-                  .padding({ left: 10, right: 10 })
-                  .onClick(() => {
-                    this.filterIndex = idx;
-                    this.filterType = FILTER_TYPES[idx];
-                    this.categorySwiperController.changeIndex(idx, true);
-                  })
+                Button({ type: ButtonType.Capsule }) {
+                  Text(
+                    this.catCounts[idx] > 0 && idx > 0
+                      ? `${FILTER_LABELS[idx]} ${this.catCounts[idx]}`
+                      : FILTER_LABELS[idx]
+                  )
+                    .fontSize(12)
+                    .fontWeight(this.filterIndex === idx ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.filterIndex === idx ? Color.White : themeTextSecondary(this.paperTheme))
+                    .maxLines(1)
+                    .padding({ left: 11, right: 11 })
+                }
+                .height(30)
+                .backgroundColor(this.filterIndex === idx ? $r('app.color.accent') : themeCardBg(this.paperTheme))
+                .border({ width: this.paperTheme && this.filterIndex !== idx ? 0.75 : 0, color: PAPER_BORDER })
+                .flexShrink(0)
+                .onClick(() => {
+                  this.filterIndex = idx;
+                  this.filterType = FILTER_TYPES[idx];
+                  this.categorySwiperController.changeIndex(idx, true);
+                })
               }, (idx: number) => `fchip_${idx}`)
             }
-            .padding({ right: 6 })
+            .padding({ right: 12 })
           }
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
+          .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(16) })
           .layoutWeight(1)
 
           if (this.works.length > 0) {
-            Button(this.batchMode ? '完成' : '多选')
-              .height(30)
-              .fontSize(12)
-              .fontColor(this.batchMode ? $r('app.color.accent') : $r('app.color.text_secondary'))
-              .backgroundColor(this.batchMode ? $r('app.color.accent_soft') : $r('app.color.card_bg'))
-              .borderRadius(15)
-              .padding({ left: 11, right: 11 })
-              .onClick(() => {
+            Button({ type: ButtonType.Capsule }) {
+              Text(this.batchMode ? '完成' : '多选')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.batchMode ? $r('app.color.accent') : themeTextSecondary(this.paperTheme))
+                .maxLines(1)
+                .padding({ left: 12, right: 12 })
+            }
+            .height(30)
+            .backgroundColor(this.batchMode ? $r('app.color.accent_soft') : themeCardBg(this.paperTheme))
+            .border({ width: this.paperTheme && !this.batchMode ? 0.75 : 0, color: PAPER_BORDER })
+            .flexShrink(0)
+            .onClick(() => {
+              this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
                 this.batchMode = !this.batchMode;
                 if (!this.batchMode) {
                   this.selectedIds = [];
                 }
-              })
+              });
+            })
           }
         }
         .width('100%')
@@ -894,7 +954,7 @@ export struct ParseView {
           .padding({ left: 12, right: 12, top: 9, bottom: 9 })
           .backgroundColor($r('app.color.accent_soft'))
           .borderRadius(14)
-          .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -8 })))
+          .transition(springToolbarTransition())
         }
 
         // Batch Actions Toolbar
@@ -935,9 +995,10 @@ export struct ParseView {
           }
           .width('100%')
           .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
           .borderRadius(14)
           .border({ width: 1, color: $r('app.color.accent') })
+          .transition(springToolbarTransition())
         }
 
         // 5-Category Swipeable Gallery Grid (全部 -> 视频 -> 图文 -> 实况 -> 未存 -> 评论 Tab)
@@ -977,7 +1038,8 @@ export struct ParseView {
                 .height('100%')
                 .justifyContent(FlexAlign.Center)
                 .padding({ bottom: this.bottomSafeHeight + 130, left: 24, right: 24 })
-                .backgroundColor($r('app.color.card_bg'))
+                .backgroundColor(themeCardBg(this.paperTheme))
+                .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
                 .borderRadius(20)
               } else {
                 Grid(this.scrollerForCategory(catIdx)) {
@@ -1008,12 +1070,18 @@ export struct ParseView {
         .index(this.filterIndex)
         .loop(false)
         .indicator(false)
-        .duration(240)
+        .duration(380)
+        .curve(curves.interpolatingSpring(0, 1, 145, 24))
         .effectMode(EdgeEffect.Spring)
         .nestedScroll(SwiperNestedScrollMode.SELF_FIRST)
         .onAnimationStart((_index: number, targetIndex: number) => {
           this.filterIndex = targetIndex;
           this.filterType = FILTER_TYPES[targetIndex];
+          if (targetIndex <= 1) {
+            this.filterChipScroller.scrollEdge(Edge.Start);
+          } else if (targetIndex >= 3) {
+            this.filterChipScroller.scrollEdge(Edge.End);
+          }
         })
         .onChange((index: number) => {
           this.filterIndex = index;
@@ -1036,18 +1104,18 @@ export struct ParseView {
               .backgroundColor($r('app.color.accent'))
               .borderRadius(12)
               .shadow({ radius: 8, color: 'rgba(10,89,247,0.35)', offsetY: 2 })
-              .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 6 })))
+              .transition(springBadgeTransition())
           }
 
           Row({ space: 6 }) {
             Button({ type: ButtonType.Circle }) {
               SymbolGlyph($r('sys.symbol.link'))
                 .fontSize(16)
-                .fontColor([$r('app.color.text_primary')])
+                .fontColor([themeTextPrimary(this.paperTheme)])
             }
             .width(38)
             .height(38)
-            .backgroundColor($r('app.color.pill_bg'))
+            .backgroundColor(themePillBg(this.paperTheme))
             .onClick(() => {
               this.setManualInputOpen(true);
             })
@@ -1077,9 +1145,9 @@ export struct ParseView {
                 .fontSize(13)
                 .iconSize(15)
                 .padding({ left: 14, right: 16, top: 8, bottom: 8 })
-                .fontColor(this.clipboardHasLink ? Color.White : $r('app.color.text_primary'))
+                .fontColor(this.clipboardHasLink ? Color.White : themeTextPrimary(this.paperTheme))
                 .iconColor(this.clipboardHasLink ? Color.White : $r('app.color.accent'))
-                .backgroundColor(this.clipboardHasLink ? $r('app.color.accent') : $r('app.color.pill_bg'))
+                .backgroundColor(this.clipboardHasLink ? $r('app.color.accent') : themePillBg(this.paperTheme))
                 .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
                   if (result === PasteButtonOnClickResult.SUCCESS) {
                     this.pasteFromClipboard(false);
@@ -1089,10 +1157,16 @@ export struct ParseView {
           }
           .padding(5)
           .borderRadius(25)
-          .backgroundColor(this.isDarkMode ? 'rgba(28,28,30,0.88)' : 'rgba(255,255,255,0.92)')
+          .backgroundColor(
+            this.isDarkMode
+              ? 'rgba(28,28,30,0.88)'
+              : (this.paperTheme ? PAPER_CAPSULE_BG : 'rgba(255,255,255,0.92)')
+          )
           .border({
-            width: 0.5,
-            color: this.isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)',
+            width: 0.75,
+            color: this.isDarkMode
+              ? 'rgba(255,255,255,0.12)'
+              : (this.paperTheme ? PAPER_BORDER : 'rgba(15,23,42,0.08)'),
           })
           .systemMaterial(new uiMaterial.ImmersiveMaterial({
             style: uiMaterial.ImmersiveStyle.THIN,
@@ -1100,7 +1174,13 @@ export struct ParseView {
             interactive: true,
             lightEffect: { color: Color.White },
           }))
-          .shadow({ radius: 14, color: this.isDarkMode ? 'rgba(0,0,0,0.45)' : 'rgba(15,23,42,0.12)', offsetY: 4 })
+          .shadow({
+            radius: 14,
+            color: this.isDarkMode
+              ? 'rgba(0,0,0,0.45)'
+              : (this.paperTheme ? PAPER_SHADOW_FLOAT : 'rgba(15,23,42,0.12)'),
+            offsetY: 4,
+          })
         }
         .alignItems(HorizontalAlign.End)
         .margin({
@@ -1108,19 +1188,20 @@ export struct ParseView {
           bottom: (this.bottomSafeHeight > 0 ? this.bottomSafeHeight : 16) + 76,
         })
         .zIndex(15)
+        .transition(springBadgeTransition())
       }
 
       // Native bindSheet renders above HdsTabs and automatically dodges the keyboard
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.page_bg'))
+    .backgroundColor(this.paperTheme ? Color.Transparent : $r('app.color.page_bg'))
     .bindSheet($$this.manualInputOpen, this.manualInputSheet(), {
       height: SheetSize.FIT_CONTENT,
       dragBar: true,
       showClose: false,
       preferType: SheetType.BOTTOM,
-      backgroundColor: $r('app.color.card_bg'),
+      backgroundColor: this.paperTheme ? PAPER_CARD_SOLID : $r('app.color.card_bg'),
     })
   }
 }

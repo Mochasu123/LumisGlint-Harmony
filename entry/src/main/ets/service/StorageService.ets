@@ -967,6 +967,9 @@ export class StorageService {
       if (typeof loaded.autoCacheLocal === 'boolean') {
         prefs.autoCacheLocal = loaded.autoCacheLocal;
       }
+      if (typeof loaded.paperGlow === 'boolean') {
+        prefs.paperGlow = loaded.paperGlow;
+      }
     } catch {
       // use defaults
     }

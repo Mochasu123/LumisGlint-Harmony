@@ -1,12 +1,25 @@
 import { common } from '@kit.AbilityKit';
+import { curves } from '@kit.ArkUI';
 import { CommentImageItem, CommentItem } from '../model/DouyinModels';
 import { formatCompactCount } from '../utils/JsonHelper';
+import {
+  PAPER_BORDER,
+  themeCardBg,
+  themeCardShadow,
+  themeDividerColor,
+  themeInputBg,
+  themePillBg,
+  themeTextPrimary,
+  themeTextSecondary,
+  themeTextTertiary,
+} from '../utils/ThemeAndSpring';
 
 @Component
 export struct CommentsView {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('paperThemeActive') paperTheme: boolean = false;
 
   @Prop targetAwemeId: string = '';
   @Prop comments: CommentItem[] = [];
@@ -157,9 +170,9 @@ export struct CommentsView {
                 `${this.comments.length} 条 · 图 ${this.images.length}${this.voiceCount > 0 ? ` · 语音 ${this.voiceCount}` : ''}`
               )
                 .fontSize(11)
-                .fontColor($r('app.color.text_secondary'))
+                .fontColor(themeTextSecondary(this.paperTheme))
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .backgroundColor($r('app.color.pill_bg'))
+                .backgroundColor(themePillBg(this.paperTheme))
                 .borderRadius(10)
             }
           }
@@ -173,9 +186,9 @@ export struct CommentsView {
               .layoutWeight(1)
               .height(38)
               .fontSize(13)
-              .fontColor($r('app.color.text_primary'))
-              .placeholderColor($r('app.color.text_tertiary'))
-              .backgroundColor($r('app.color.input_bg'))
+              .fontColor(themeTextPrimary(this.paperTheme))
+              .placeholderColor(themeTextTertiary(this.paperTheme))
+              .backgroundColor(themeInputBg(this.paperTheme))
               .borderRadius(12)
               .onChange((val: string) => {
                 this.inputTarget = val;
@@ -209,9 +222,10 @@ export struct CommentsView {
           }
         }
         .padding(14)
-        .backgroundColor($r('app.color.card_bg'))
+        .backgroundColor(themeCardBg(this.paperTheme))
+        .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
         .borderRadius(20)
-        .shadow({ radius: 10, color: this.isDarkMode ? 'rgba(0,0,0,0.3)' : 'rgba(15,23,42,0.04)', offsetY: 2 })
+        .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
         .width('100%')
 
         // Segmented Sub-Tab Switcher
@@ -222,7 +236,7 @@ export struct CommentsView {
               .height(32)
               .fontSize(12)
               .fontWeight(this.subTabIndex === 0 ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.subTabIndex === 0 ? Color.White : $r('app.color.text_secondary'))
+              .fontColor(this.subTabIndex === 0 ? Color.White : themeTextSecondary(this.paperTheme))
               .backgroundColor(this.subTabIndex === 0 ? $r('app.color.accent') : Color.Transparent)
               .borderRadius(12)
               .onClick(() => {
@@ -235,7 +249,7 @@ export struct CommentsView {
               .height(32)
               .fontSize(12)
               .fontWeight(this.subTabIndex === 1 ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.subTabIndex === 1 ? Color.White : $r('app.color.text_secondary'))
+              .fontColor(this.subTabIndex === 1 ? Color.White : themeTextSecondary(this.paperTheme))
               .backgroundColor(this.subTabIndex === 1 ? $r('app.color.accent') : Color.Transparent)
               .borderRadius(12)
               .onClick(() => {
@@ -245,15 +259,17 @@ export struct CommentsView {
           }
           .layoutWeight(1)
           .padding(4)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .borderRadius(16)
 
           if (this.subTabIndex === 0) {
             Button(this.onlyWithImages ? '仅看带图 ✓' : '仅看带图')
               .height(36)
               .fontSize(12)
-              .fontColor(this.onlyWithImages ? $r('app.color.accent') : $r('app.color.text_secondary'))
-              .backgroundColor(this.onlyWithImages ? $r('app.color.accent_soft') : $r('app.color.card_bg'))
+              .fontColor(this.onlyWithImages ? $r('app.color.accent') : themeTextSecondary(this.paperTheme))
+              .backgroundColor(this.onlyWithImages ? $r('app.color.accent_soft') : themeCardBg(this.paperTheme))
+              .border({ width: this.paperTheme && !this.onlyWithImages ? 0.75 : 0, color: PAPER_BORDER })
               .borderRadius(14)
               .padding({ left: 12, right: 12 })
               .onClick(() => {
@@ -289,7 +305,8 @@ export struct CommentsView {
               .layoutWeight(1)
               .justifyContent(FlexAlign.Center)
               .margin({ bottom: this.bottomSafeHeight + 88 })
-              .backgroundColor($r('app.color.card_bg'))
+              .backgroundColor(themeCardBg(this.paperTheme))
+              .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
               .borderRadius(20)
             } else {
               List({ space: 8, scroller: this.listScroller }) {
@@ -436,7 +453,7 @@ export struct CommentsView {
                         }
                         .width('100%')
                         .padding({ left: 10, top: 4 })
-                        .border({ width: { left: 2 }, color: $r('app.color.divider') })
+                        .border({ width: { left: 2 }, color: themeDividerColor(this.paperTheme) })
                       }
 
                       if (c.replyCount > 0 || c.replies.length > 0) {
@@ -496,7 +513,8 @@ export struct CommentsView {
                     }
                     .width('100%')
                     .padding(12)
-                    .backgroundColor($r('app.color.card_bg'))
+                    .backgroundColor(themeCardBg(this.paperTheme))
+                    .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
                     .borderRadius(16)
                   }
                 }, (c: CommentItem) => `${c.cid}_${c.replies.length}_${c.repliesExpanded}_${this.loadingReplyCid === c.cid}`)
@@ -546,7 +564,8 @@ export struct CommentsView {
               .layoutWeight(1)
               .justifyContent(FlexAlign.Center)
               .margin({ bottom: this.bottomSafeHeight + 88 })
-              .backgroundColor($r('app.color.card_bg'))
+              .backgroundColor(themeCardBg(this.paperTheme))
+              .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
               .borderRadius(20)
             } else {
               Grid(this.galleryGridScroller) {
@@ -696,7 +715,8 @@ export struct CommentsView {
         .index(this.subTabIndex)
         .loop(false)
         .indicator(false)
-        .duration(240)
+        .duration(380)
+        .curve(curves.interpolatingSpring(0, 1, 145, 24))
         .effectMode(EdgeEffect.Spring)
         .nestedScroll(SwiperNestedScrollMode.SELF_FIRST)
         .onAnimationStart((_idx: number, targetIdx: number) => {
@@ -709,7 +729,7 @@ export struct CommentsView {
       .width('100%')
       .height('100%')
       .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 0 })
-      .backgroundColor($r('app.color.page_bg'))
+      .backgroundColor(this.paperTheme ? Color.Transparent : $r('app.color.page_bg'))
     }
     .width('100%')
     .height('100%')
@@ -857,7 +877,8 @@ export struct CommentImageLightbox {
       .layoutWeight(1)
       .index(this.currentIndex)
       .cachedCount(1)
-      .duration(200)
+      .duration(340)
+      .curve(curves.interpolatingSpring(0, 1, 155, 25))
       .indicator(false)
       .loop(false)
       .onAnimationStart((_idx: number, targetIdx: number) => {

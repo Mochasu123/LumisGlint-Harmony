@@ -215,6 +215,8 @@ export class AppPreferences {
   autoOpenAfterSingleParse: boolean = false;
   /** Automatically cache parsed works to local sandbox so links never expire. */
   autoCacheLocal: boolean = true;
+  /** Optional "棉纸暖白 (Paper)" gallery ambient glow theme in light appearance. */
+  paperGlow: boolean = false;
 }
 
 export interface GallerySaveSummary {

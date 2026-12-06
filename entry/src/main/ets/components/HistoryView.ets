@@ -1,13 +1,34 @@
+import { curves } from '@kit.ArkUI';
 import { DownloadHistoryRecord } from '../model/DouyinModels';
 import { formatCompactCount, formatTimestamp } from '../utils/JsonHelper';
+import {
+  PAPER_BORDER,
+  PAPER_CARD_SOLID,
+  SPRING_POP_IN,
+  springModalTransition,
+  springToolbarTransition,
+  themeCardBg,
+  themeCardShadow,
+  themeInputBg,
+  themePillBg,
+  themeTextPrimary,
+  themeTextSecondary,
+  themeTextTertiary,
+} from '../utils/ThemeAndSpring';
+
+const HISTORY_FILTER_TYPES: string[] = ['all', 'video', 'gallery'];
+const HISTORY_FILTER_LABELS: string[] = ['全部', '视频', '图文'];
 
 @Component
 export struct HistoryView {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
+  @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('paperThemeActive') paperTheme: boolean = false;
 
   @Prop records: DownloadHistoryRecord[] = [];
   @State searchKeyword: string = '';
+  @State filterIndex: number = 0;
   @State filterType: string = 'all';
   @State managing: boolean = false;
   @State selectedIds: string[] = [];
@@ -18,6 +39,9 @@ export struct HistoryView {
   @State deleteSourceFiles: boolean = false;
 
   listScroller: Scroller = new Scroller();
+  private videoScroller: Scroller = new Scroller();
+  private galleryScroller: Scroller = new Scroller();
+  private filterSwiperController: SwiperController = new SwiperController();
 
   onRefresh: () => void = () => {};
   onOpenViewer: (record: DownloadHistoryRecord) => void = (_r: DownloadHistoryRecord) => {};
@@ -27,15 +51,25 @@ export struct HistoryView {
     _del: boolean
   ) => {};
 
-  private filteredRecords(): DownloadHistoryRecord[] {
+  private scrollerForTab(idx: number): Scroller {
+    if (idx === 1) {
+      return this.videoScroller;
+    }
+    if (idx === 2) {
+      return this.galleryScroller;
+    }
+    return this.listScroller;
+  }
+
+  private filteredRecordsFor(type: string): DownloadHistoryRecord[] {
     const q = this.searchKeyword.trim().toLowerCase();
     const out: DownloadHistoryRecord[] = [];
     for (let i = 0; i < this.records.length; i++) {
       const r = this.records[i];
-      if (this.filterType === 'video' && r.awemeType !== 'video') {
+      if (type === 'video' && r.awemeType !== 'video') {
         continue;
       }
-      if (this.filterType === 'gallery' && r.awemeType !== 'gallery') {
+      if (type === 'gallery' && r.awemeType !== 'gallery') {
         continue;
       }
       if (q) {
@@ -47,6 +81,10 @@ export struct HistoryView {
       out.push(r);
     }
     return out;
+  }
+
+  private filteredRecords(): DownloadHistoryRecord[] {
+    return this.filteredRecordsFor(this.filterType);
   }
 
   private countByType(t: string): number {
@@ -174,17 +212,18 @@ export struct HistoryView {
           Text('下载记录')
             .fontSize(22)
             .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
+            .fontColor(themeTextPrimary(this.paperTheme))
             .layoutWeight(1)
 
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.arrow_clockwise'))
               .fontSize(16)
-              .fontColor([$r('app.color.text_secondary')])
+              .fontColor([themeTextSecondary(this.paperTheme)])
           }
           .width(34)
           .height(34)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .onClick(() => {
             this.onRefresh();
           })
@@ -194,39 +233,43 @@ export struct HistoryView {
         // Stats Strip
         Row({ space: 8 }) {
           Column({ space: 2 }) {
-            Text('累计').fontSize(11).fontColor($r('app.color.text_secondary'))
-            Text(`${this.records.length}`).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+            Text('累计').fontSize(11).fontColor(themeTextSecondary(this.paperTheme))
+            Text(`${this.records.length}`).fontSize(18).fontWeight(FontWeight.Bold).fontColor(themeTextPrimary(this.paperTheme))
           }
           .layoutWeight(1)
           .padding(10)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .borderRadius(14)
 
           Column({ space: 2 }) {
-            Text('视频').fontSize(11).fontColor($r('app.color.text_secondary'))
-            Text(`${this.countByType('video')}`).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+            Text('视频').fontSize(11).fontColor(themeTextSecondary(this.paperTheme))
+            Text(`${this.countByType('video')}`).fontSize(18).fontWeight(FontWeight.Bold).fontColor(themeTextPrimary(this.paperTheme))
           }
           .layoutWeight(1)
           .padding(10)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .borderRadius(14)
 
           Column({ space: 2 }) {
-            Text('图文实况').fontSize(11).fontColor($r('app.color.text_secondary'))
-            Text(`${this.countByType('gallery')}`).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+            Text('图文实况').fontSize(11).fontColor(themeTextSecondary(this.paperTheme))
+            Text(`${this.countByType('gallery')}`).fontSize(18).fontWeight(FontWeight.Bold).fontColor(themeTextPrimary(this.paperTheme))
           }
           .layoutWeight(1)
           .padding(10)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .borderRadius(14)
 
           Column({ space: 2 }) {
-            Text('已入相册').fontSize(11).fontColor($r('app.color.text_secondary'))
+            Text('已入相册').fontSize(11).fontColor(themeTextSecondary(this.paperTheme))
             Text(`${this.countSavedGallery()}`).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.accent'))
           }
           .layoutWeight(1)
           .padding(10)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .borderRadius(14)
         }
         .width('100%')
@@ -235,13 +278,13 @@ export struct HistoryView {
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(15)
-            .fontColor([$r('app.color.text_tertiary')])
+            .fontColor([themeTextTertiary(this.paperTheme)])
           TextInput({ placeholder: '搜索记录', text: this.searchKeyword })
             .layoutWeight(1)
             .height(34)
             .fontSize(13)
-            .fontColor($r('app.color.text_primary'))
-            .placeholderColor($r('app.color.text_tertiary'))
+            .fontColor(themeTextPrimary(this.paperTheme))
+            .placeholderColor(themeTextTertiary(this.paperTheme))
             .backgroundColor(Color.Transparent)
             .padding(0)
             .onChange((v: string) => {
@@ -251,45 +294,53 @@ export struct HistoryView {
         .width('100%')
         .height(38)
         .padding({ left: 12, right: 12 })
-        .backgroundColor($r('app.color.card_bg'))
+        .backgroundColor(themeCardBg(this.paperTheme))
+        .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
         .borderRadius(19)
 
         // Filter Chips + Manage Toggle
         Row({ space: 6 }) {
-          ForEach([
-            ['all', '全部'],
-            ['video', '视频'],
-            ['gallery', '图文'],
-          ], (pair: string[]) => {
-            Button(pair[1])
-              .height(30)
-              .fontSize(12)
-              .fontWeight(this.filterType === pair[0] ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.filterType === pair[0] ? Color.White : $r('app.color.text_secondary'))
-              .backgroundColor(this.filterType === pair[0] ? $r('app.color.accent') : $r('app.color.card_bg'))
-              .borderRadius(15)
-              .padding({ left: 12, right: 12 })
-              .onClick(() => {
-                this.filterType = pair[0];
-              })
-          })
+          ForEach([0, 1, 2], (idx: number) => {
+            Button({ type: ButtonType.Capsule }) {
+              Text(HISTORY_FILTER_LABELS[idx])
+                .fontSize(12)
+                .fontWeight(this.filterIndex === idx ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.filterIndex === idx ? Color.White : themeTextSecondary(this.paperTheme))
+                .maxLines(1)
+                .padding({ left: 12, right: 12 })
+            }
+            .height(30)
+            .backgroundColor(this.filterIndex === idx ? $r('app.color.accent') : themeCardBg(this.paperTheme))
+            .border({ width: this.paperTheme && this.filterIndex !== idx ? 0.75 : 0, color: PAPER_BORDER })
+            .flexShrink(0)
+            .onClick(() => {
+              this.filterIndex = idx;
+              this.filterType = HISTORY_FILTER_TYPES[idx];
+              this.filterSwiperController.changeIndex(idx, true);
+            })
+          }, (idx: number) => `hchip_${idx}`)
 
           Blank()
 
-          Button(this.managing ? '完成管理' : '管理')
-            .height(30)
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.managing ? Color.White : $r('app.color.accent'))
-            .backgroundColor(this.managing ? $r('app.color.accent') : $r('app.color.accent_soft'))
-            .borderRadius(15)
-            .padding({ left: 14, right: 14 })
-            .onClick(() => {
+          Button({ type: ButtonType.Capsule }) {
+            Text(this.managing ? '完成管理' : '管理')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.managing ? Color.White : $r('app.color.accent'))
+              .maxLines(1)
+              .padding({ left: 14, right: 14 })
+          }
+          .height(30)
+          .backgroundColor(this.managing ? $r('app.color.accent') : $r('app.color.accent_soft'))
+          .flexShrink(0)
+          .onClick(() => {
+            this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
               this.managing = !this.managing;
               if (!this.managing) {
                 this.selectedIds = [];
               }
-            })
+            });
+          })
         }
         .width('100%')
 
@@ -349,206 +400,235 @@ export struct HistoryView {
           }
           .width('100%')
           .padding(8)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(themeCardBg(this.paperTheme))
           .borderRadius(14)
           .border({ width: 1, color: $r('app.color.accent') })
+          .transition(springToolbarTransition())
         }
 
-        // List of Records
-        if (this.filteredRecords().length === 0) {
-          Column({ space: 8 }) {
-            Column() {
-              SymbolGlyph($r('sys.symbol.clock'))
-                .fontSize(24)
-                .fontColor([$r('app.color.accent')])
-            }
-            .width(50)
-            .height(50)
-            .borderRadius(25)
-            .backgroundColor($r('app.color.accent_soft'))
-            .justifyContent(FlexAlign.Center)
-
-            Text('暂无记录')
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_secondary'))
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-          .margin({ bottom: this.bottomSafeHeight + 88 })
-          .backgroundColor($r('app.color.card_bg'))
-          .borderRadius(20)
-        } else {
-          List({ space: 8, scroller: this.listScroller }) {
-            ForEach(this.filteredRecords(), (r: DownloadHistoryRecord) => {
-              ListItem() {
-                Row({ space: 10 }) {
-                  if (this.managing) {
-                    Checkbox({ name: r.awemeId, group: 'hist_select' })
-                      .select(this.isSelected(r.awemeId))
-                      .selectedColor($r('app.color.accent'))
-                      .width(20)
-                      .height(20)
-                      .onChange(() => {
-                        this.toggleSelected(r.awemeId);
-                      })
+        // Swipeable 3-Category History Pages (全部 <-> 视频 <-> 图文; cascades cleanly to outer HdsTabs)
+        Swiper(this.filterSwiperController) {
+          ForEach([0, 1, 2], (tabIdx: number) => {
+            Stack() {
+              if (this.filteredRecordsFor(HISTORY_FILTER_TYPES[tabIdx]).length === 0) {
+                Column({ space: 8 }) {
+                  Column() {
+                    SymbolGlyph($r('sys.symbol.clock'))
+                      .fontSize(24)
+                      .fontColor([$r('app.color.accent')])
                   }
+                  .width(50)
+                  .height(50)
+                  .borderRadius(25)
+                  .backgroundColor($r('app.color.accent_soft'))
+                  .justifyContent(FlexAlign.Center)
 
-                  Image(r.coverUrl)
-                .autoResize(true)
-                    .width(72)
-                    .height(94)
-                    .objectFit(ImageFit.Cover)
-                    .borderRadius(12)
-                    .backgroundColor($r('app.color.input_bg'))
-                    .onClick(() => {
-                      if (this.managing) {
-                        this.toggleSelected(r.awemeId);
-                      } else {
-                        this.onOpenViewer(r);
-                      }
-                    })
-
-                  Column({ space: 5 }) {
-                    Text(r.title || '无标题')
-                      .fontSize(13)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.text_primary'))
-                      .maxLines(2)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-                    Row({ space: 6 }) {
-                      Text(`@${r.authorName}`)
-                        .fontSize(11)
-                        .fontColor($r('app.color.accent'))
-                        .maxLines(1)
-                        .onClick(() => {
-                          this.onOpenAuthor(r);
-                        })
-
-                      Text(`· ${formatTimestamp(r.downloadTime)}`)
-                        .fontSize(11)
-                        .fontColor($r('app.color.text_secondary'))
-                        .maxLines(1)
-                    }
-
-                    Row({ space: 6 }) {
-                      Text(
-                        r.isLivePhoto
-                          ? `实况 ${Math.max(1, r.assetCount)}P`
-                          : (r.awemeType === 'gallery' ? `图文 ${Math.max(1, r.assetCount)}P` : '视频')
-                      )
-                        .fontSize(10)
-                        .fontColor($r('app.color.text_secondary'))
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .backgroundColor($r('app.color.pill_bg'))
-                        .borderRadius(6)
-
-                      if (r.totalSizeBytes > 0) {
-                        Text(this.formatBytes(r.totalSizeBytes))
-                          .fontSize(10)
-                          .fontColor($r('app.color.text_secondary'))
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .backgroundColor($r('app.color.pill_bg'))
-                          .borderRadius(6)
-                      }
-
-                      if ((r.localMusicPath?.length ?? 0) > 0 || (r.musicUrls?.length ?? 0) > 0) {
-                        Text('配乐')
-                          .fontSize(10)
-                          .fontColor($r('app.color.accent'))
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .backgroundColor($r('app.color.accent_soft'))
-                          .borderRadius(6)
-                      }
-                    }
-
-                    Row({ space: 6 }) {
-                      Text(this.galleryStatusText(r))
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(
-                          this.savedCountOf(r) <= 0
-                            ? $r('app.color.text_tertiary')
-                            : (this.savedCountOf(r) >= Math.max(1, r.assetCount)
-                              ? $r('app.color.success_text')
-                              : $r('app.color.accent'))
-                        )
-                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                        .backgroundColor(
-                          this.savedCountOf(r) <= 0
-                            ? $r('app.color.pill_bg')
-                            : (this.savedCountOf(r) >= Math.max(1, r.assetCount)
-                              ? $r('app.color.success_bg')
-                              : $r('app.color.accent_soft'))
-                        )
-                        .borderRadius(8)
-
-                      if (r.commentCount > 0) {
-                        Row({ space: 2 }) {
-                          SymbolGlyph($r('sys.symbol.message'))
-                            .fontSize(10)
-                            .fontColor([$r('app.color.text_tertiary')])
-                          Text(formatCompactCount(r.commentCount))
-                            .fontSize(10)
-                            .fontColor($r('app.color.text_tertiary'))
-                        }
-                      }
-
-                      Blank()
-
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(13)
-                          .fontColor([$r('app.color.danger_text')])
-                      }
-                      .width(26)
-                      .height(26)
-                      .backgroundColor($r('app.color.danger_bg'))
-                      .onClick(() => {
-                        this.openDeleteModal([r.awemeId], r.title || r.awemeId);
-                      })
-                    }
-                    .width('100%')
-                    .padding({ top: 2 })
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
+                  Text(tabIdx === 0 ? '暂无记录' : `暂无${HISTORY_FILTER_LABELS[tabIdx]}记录`)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.text_secondary'))
                 }
                 .width('100%')
-                .padding(10)
-                .backgroundColor($r('app.color.card_bg'))
-                .borderRadius(16)
-                .border({
-                  width: this.isSelected(r.awemeId) ? 2 : 0,
-                  color: $r('app.color.accent'),
-                })
-                .onClick(() => {
-                  if (this.managing) {
-                    this.toggleSelected(r.awemeId);
-                  } else {
-                    this.onOpenViewer(r);
-                  }
-                })
-              }
-            }, (r: DownloadHistoryRecord) => `${r.awemeId}_${this.savedCountOf(r)}_${r.downloadTime}_${r.totalSizeBytes}`)
+                .height('100%')
+                .justifyContent(FlexAlign.Center)
+                .padding({ bottom: this.bottomSafeHeight + 88 })
+                .backgroundColor(themeCardBg(this.paperTheme))
+                .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+                .borderRadius(20)
+              } else {
+                List({ space: 8, scroller: this.scrollerForTab(tabIdx) }) {
+                  ForEach(this.filteredRecordsFor(HISTORY_FILTER_TYPES[tabIdx]), (r: DownloadHistoryRecord) => {
+                    ListItem() {
+                      Row({ space: 10 }) {
+                        if (this.managing) {
+                          Checkbox({ name: `${tabIdx}_${r.awemeId}`, group: `hist_select_${tabIdx}` })
+                            .select(this.isSelected(r.awemeId))
+                            .selectedColor($r('app.color.accent'))
+                            .width(20)
+                            .height(20)
+                            .onChange(() => {
+                              this.toggleSelected(r.awemeId);
+                            })
+                        }
 
-            ListItem() {
-              Column()
+                        Image(r.coverUrl)
+                          .autoResize(true)
+                          .width(72)
+                          .height(94)
+                          .objectFit(ImageFit.Cover)
+                          .borderRadius(12)
+                          .backgroundColor($r('app.color.input_bg'))
+                          .onClick(() => {
+                            if (this.managing) {
+                              this.toggleSelected(r.awemeId);
+                            } else {
+                              this.onOpenViewer(r);
+                            }
+                          })
+
+                        Column({ space: 5 }) {
+                          Text(r.title || '无标题')
+                            .fontSize(13)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor($r('app.color.text_primary'))
+                            .maxLines(2)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+                          Row({ space: 6 }) {
+                            Text(`@${r.authorName}`)
+                              .fontSize(11)
+                              .fontColor($r('app.color.accent'))
+                              .maxLines(1)
+                              .onClick(() => {
+                                this.onOpenAuthor(r);
+                              })
+
+                            Text(`· ${formatTimestamp(r.downloadTime)}`)
+                              .fontSize(11)
+                              .fontColor($r('app.color.text_secondary'))
+                              .maxLines(1)
+                          }
+
+                          Row({ space: 6 }) {
+                            Text(
+                              r.isLivePhoto
+                                ? `实况 ${Math.max(1, r.assetCount)}P`
+                                : (r.awemeType === 'gallery' ? `图文 ${Math.max(1, r.assetCount)}P` : '视频')
+                            )
+                              .fontSize(10)
+                              .fontColor($r('app.color.text_secondary'))
+                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                              .backgroundColor($r('app.color.pill_bg'))
+                              .borderRadius(6)
+
+                            if (r.totalSizeBytes > 0) {
+                              Text(this.formatBytes(r.totalSizeBytes))
+                                .fontSize(10)
+                                .fontColor($r('app.color.text_secondary'))
+                                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                                .backgroundColor($r('app.color.pill_bg'))
+                                .borderRadius(6)
+                            }
+
+                            if ((r.localMusicPath?.length ?? 0) > 0 || (r.musicUrls?.length ?? 0) > 0) {
+                              Text('配乐')
+                                .fontSize(10)
+                                .fontColor($r('app.color.accent'))
+                                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                                .backgroundColor($r('app.color.accent_soft'))
+                                .borderRadius(6)
+                            }
+                          }
+
+                          Row({ space: 6 }) {
+                            Text(this.galleryStatusText(r))
+                              .fontSize(10)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(
+                                this.savedCountOf(r) <= 0
+                                  ? $r('app.color.text_tertiary')
+                                  : (this.savedCountOf(r) >= Math.max(1, r.assetCount)
+                                    ? $r('app.color.success_text')
+                                    : $r('app.color.accent'))
+                              )
+                              .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                              .backgroundColor(
+                                this.savedCountOf(r) <= 0
+                                  ? $r('app.color.pill_bg')
+                                  : (this.savedCountOf(r) >= Math.max(1, r.assetCount)
+                                    ? $r('app.color.success_bg')
+                                    : $r('app.color.accent_soft'))
+                              )
+                              .borderRadius(8)
+
+                            if (r.commentCount > 0) {
+                              Row({ space: 2 }) {
+                                SymbolGlyph($r('sys.symbol.message'))
+                                  .fontSize(10)
+                                  .fontColor([$r('app.color.text_tertiary')])
+                                Text(formatCompactCount(r.commentCount))
+                                  .fontSize(10)
+                                  .fontColor($r('app.color.text_tertiary'))
+                              }
+                            }
+
+                            Blank()
+
+                            Button({ type: ButtonType.Circle }) {
+                              SymbolGlyph($r('sys.symbol.trash'))
+                                .fontSize(13)
+                                .fontColor([$r('app.color.danger_text')])
+                            }
+                            .width(26)
+                            .height(26)
+                            .backgroundColor($r('app.color.danger_bg'))
+                            .onClick(() => {
+                              this.openDeleteModal([r.awemeId], r.title || r.awemeId);
+                            })
+                          }
+                          .width('100%')
+                          .padding({ top: 2 })
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+                      }
+                      .width('100%')
+                      .padding(10)
+                      .backgroundColor(themeCardBg(this.paperTheme))
+                      .borderRadius(16)
+                      .shadow({ radius: 8, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
+                      .border({
+                        width: this.isSelected(r.awemeId) ? 2 : (this.paperTheme ? 0.75 : 0),
+                        color: this.isSelected(r.awemeId) ? $r('app.color.accent') : PAPER_BORDER,
+                      })
+                      .onClick(() => {
+                        if (this.managing) {
+                          this.toggleSelected(r.awemeId);
+                        } else {
+                          this.onOpenViewer(r);
+                        }
+                      })
+                    }
+                  }, (r: DownloadHistoryRecord) => `${tabIdx}_${r.awemeId}_${this.savedCountOf(r)}_${r.downloadTime}_${r.totalSizeBytes}`)
+
+                  ListItem() {
+                    Column()
+                      .width('100%')
+                      .height(this.bottomSafeHeight + 92)
+                  }
+                }
                 .width('100%')
-                .height(this.bottomSafeHeight + 92)
+                .height('100%')
+                .scrollBar(BarState.Off)
+                .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+              }
             }
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .scrollBar(BarState.Off)
+            .width('100%')
+            .height('100%')
+          }, (tabIdx: number) => `hist_tab_${tabIdx}`)
         }
+        .width('100%')
+        .layoutWeight(1)
+        .index(this.filterIndex)
+        .loop(false)
+        .indicator(false)
+        .duration(380)
+        .curve(curves.interpolatingSpring(0, 1, 145, 24))
+        .effectMode(EdgeEffect.Spring)
+        .nestedScroll(SwiperNestedScrollMode.SELF_FIRST)
+        .onAnimationStart((_idx: number, targetIdx: number) => {
+          this.filterIndex = targetIdx;
+          this.filterType = HISTORY_FILTER_TYPES[targetIdx];
+        })
+        .onChange((idx: number) => {
+          this.filterIndex = idx;
+          this.filterType = HISTORY_FILTER_TYPES[idx];
+        })
       }
       .width('100%')
       .height('100%')
       .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 0 })
-      .backgroundColor($r('app.color.page_bg'))
+      .backgroundColor(this.paperTheme ? Color.Transparent : $r('app.color.page_bg'))
 
       // Delete Confirmation Overlay
       if (this.showDeleteDialog) {
@@ -557,7 +637,7 @@ export struct HistoryView {
             Text('确认删除记录')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
+              .fontColor(themeTextPrimary(this.paperTheme))
               .width('100%')
 
             Text(
@@ -566,7 +646,7 @@ export struct HistoryView {
                 : `即将移除选中的 ${this.deleteTargetIds.length} 条记录`
             )
               .fontSize(13)
-              .fontColor($r('app.color.text_secondary'))
+              .fontColor(themeTextSecondary(this.paperTheme))
               .width('100%')
 
             Row({ space: 10 }) {
@@ -583,25 +663,25 @@ export struct HistoryView {
                 Text('同时删除本地源文件')
                   .fontSize(13)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.deleteSourceFiles ? $r('app.color.danger_text') : $r('app.color.text_primary'))
+                  .fontColor(this.deleteSourceFiles ? $r('app.color.danger_text') : themeTextPrimary(this.paperTheme))
                 Text(
                   this.deleteSourceFiles
                     ? '将清除应用内部缓存的视频/图片/配乐（已导入相册的副本不受影响）'
                     : '仅清理列表记录，保留已下载文件'
                 )
                   .fontSize(11)
-                  .fontColor($r('app.color.text_secondary'))
+                  .fontColor(themeTextSecondary(this.paperTheme))
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
             .padding(12)
-            .backgroundColor(this.deleteSourceFiles ? $r('app.color.danger_bg') : $r('app.color.input_bg'))
+            .backgroundColor(this.deleteSourceFiles ? $r('app.color.danger_bg') : themeInputBg(this.paperTheme))
             .borderRadius(12)
             .border({
               width: 1,
-              color: this.deleteSourceFiles ? $r('app.color.danger_text') : $r('app.color.divider'),
+              color: this.deleteSourceFiles ? $r('app.color.danger_text') : (this.paperTheme ? PAPER_BORDER : $r('app.color.divider')),
             })
             .onClick(() => {
               this.deleteSourceFiles = !this.deleteSourceFiles;
@@ -612,8 +692,8 @@ export struct HistoryView {
                 .layoutWeight(1)
                 .height(38)
                 .fontSize(13)
-                .fontColor($r('app.color.text_primary'))
-                .backgroundColor($r('app.color.pill_bg'))
+                .fontColor(themeTextPrimary(this.paperTheme))
+                .backgroundColor(themePillBg(this.paperTheme))
                 .borderRadius(19)
                 .onClick(() => {
                   this.showDeleteDialog = false;
@@ -641,13 +721,15 @@ export struct HistoryView {
           }
           .width('90%')
           .padding(18)
-          .backgroundColor($r('app.color.card_bg'))
+          .backgroundColor(this.paperTheme ? PAPER_CARD_SOLID : $r('app.color.card_bg'))
+          .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
           .borderRadius(20)
         }
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .backgroundColor('rgba(0,0,0,0.55)')
+        .transition(springModalTransition())
         .onClick(() => {
           this.showDeleteDialog = false;
         })

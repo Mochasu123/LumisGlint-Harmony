@@ -1,10 +1,22 @@
 import { AuthorProfile, AwemeWork } from '../model/DouyinModels';
 import { formatCompactCount } from '../utils/JsonHelper';
+import { PaperAmbientBackdrop, SpringTouchCard } from './SpringPaperEffects';
+import {
+  PAPER_BG_BASE,
+  PAPER_BORDER,
+  themeCardBg,
+  themeCardShadow,
+  themeInputBg,
+  themeTextPrimary,
+  themeTextSecondary,
+} from '../utils/ThemeAndSpring';
 
 @Component
 export struct AuthorProfileSheet {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
+  @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('paperThemeActive') paperTheme: boolean = false;
 
   @Prop profile: AuthorProfile | null = null;
   @Prop fallbackName: string = '';
@@ -31,17 +43,23 @@ export struct AuthorProfileSheet {
   }
 
   build() {
-    Column({ space: 12 }) {
+    Stack() {
+      if (this.paperTheme) {
+        PaperAmbientBackdrop()
+      }
+
+      Column({ space: 12 }) {
       // Top Navigation Row
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([$r('app.color.text_primary')])
+            .fontColor([themeTextPrimary(this.paperTheme)])
         }
         .width(34)
         .height(34)
-        .backgroundColor($r('app.color.card_bg'))
+        .backgroundColor(themeCardBg(this.paperTheme))
+        .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
         .onClick(() => {
           this.onClose();
         })
@@ -49,7 +67,7 @@ export struct AuthorProfileSheet {
         Text(this.profile?.nickname || this.fallbackName || '作者主页')
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
+          .fontColor(themeTextPrimary(this.paperTheme))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -97,7 +115,7 @@ export struct AuthorProfileSheet {
             if (this.profile?.uniqueId) {
               Text(`抖音号 ${this.profile.uniqueId}`)
                 .fontSize(11)
-                .fontColor($r('app.color.text_secondary'))
+                .fontColor(themeTextSecondary(this.paperTheme))
             }
           }
           .layoutWeight(1)
@@ -109,7 +127,7 @@ export struct AuthorProfileSheet {
           Text(this.profile.signature)
             .fontSize(12)
             .lineHeight(17)
-            .fontColor($r('app.color.text_secondary'))
+            .fontColor(themeTextSecondary(this.paperTheme))
             .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -121,8 +139,8 @@ export struct AuthorProfileSheet {
               Text(formatCompactCount(this.profile.followerCount))
                 .fontSize(15)
                 .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.text_primary'))
-              Text('粉丝').fontSize(11).fontColor($r('app.color.text_secondary'))
+                .fontColor(themeTextPrimary(this.paperTheme))
+              Text('粉丝').fontSize(11).fontColor(themeTextSecondary(this.paperTheme))
             }
             .layoutWeight(1)
 
@@ -130,8 +148,8 @@ export struct AuthorProfileSheet {
               Text(formatCompactCount(this.profile.totalFavorited))
                 .fontSize(15)
                 .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.text_primary'))
-              Text('获赞').fontSize(11).fontColor($r('app.color.text_secondary'))
+                .fontColor(themeTextPrimary(this.paperTheme))
+              Text('获赞').fontSize(11).fontColor(themeTextSecondary(this.paperTheme))
             }
             .layoutWeight(1)
 
@@ -139,8 +157,8 @@ export struct AuthorProfileSheet {
               Text(formatCompactCount(this.profile.awemeCount))
                 .fontSize(15)
                 .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.text_primary'))
-              Text('作品').fontSize(11).fontColor($r('app.color.text_secondary'))
+                .fontColor(themeTextPrimary(this.paperTheme))
+              Text('作品').fontSize(11).fontColor(themeTextSecondary(this.paperTheme))
             }
             .layoutWeight(1)
           }
@@ -150,7 +168,9 @@ export struct AuthorProfileSheet {
       }
       .width('100%')
       .padding(14)
-      .backgroundColor($r('app.color.card_bg'))
+      .backgroundColor(themeCardBg(this.paperTheme))
+      .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+      .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
       .borderRadius(20)
 
       // Author Works Grid
@@ -189,78 +209,82 @@ export struct AuthorProfileSheet {
         Grid() {
           ForEach(this.works, (w: AwemeWork) => {
             GridItem() {
-              Column() {
-                Stack({ alignContent: Alignment.TopEnd }) {
-                  Image(w.coverUrl)
-                .autoResize(true)
-                    .width('100%')
-                    .aspectRatio(0.75)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor($r('app.color.input_bg'))
-                    .draggable(false)
+              SpringTouchCard() {
+                Column() {
+                  Stack({ alignContent: Alignment.TopEnd }) {
+                    Image(w.coverUrl)
+                      .autoResize(true)
+                      .width('100%')
+                      .aspectRatio(0.75)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(themeInputBg(this.paperTheme))
+                      .draggable(false)
 
-                  Text(this.badgeLabel(w))
-                    .fontSize(10)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Color.White)
-                    .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                    .backgroundColor(w.isLivePhoto ? 'rgba(245,158,11,0.92)' : 'rgba(17,24,39,0.72)')
-                    .borderRadius(10)
-                    .margin(8)
+                    Text(this.badgeLabel(w))
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Color.White)
+                      .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                      .backgroundColor(w.isLivePhoto ? 'rgba(245,158,11,0.92)' : 'rgba(17,24,39,0.72)')
+                      .borderRadius(10)
+                      .margin(8)
 
-                  Column() {
-                    Blank()
-                    Row() {
-                      Row({ space: 3 }) {
-                        SymbolGlyph($r('sys.symbol.heart'))
-                          .fontSize(10)
-                          .fontColor([Color.White])
-                        Text(formatCompactCount(w.likeCount))
-                          .fontSize(10)
-                          .fontColor(Color.White)
-                      }
+                    Column() {
                       Blank()
-                      if (w.commentCount > 0) {
+                      Row() {
                         Row({ space: 3 }) {
-                          SymbolGlyph($r('sys.symbol.message'))
+                          SymbolGlyph($r('sys.symbol.heart'))
                             .fontSize(10)
                             .fontColor([Color.White])
-                          Text(formatCompactCount(w.commentCount))
+                          Text(formatCompactCount(w.likeCount))
                             .fontSize(10)
                             .fontColor(Color.White)
                         }
+                        Blank()
+                        if (w.commentCount > 0) {
+                          Row({ space: 3 }) {
+                            SymbolGlyph($r('sys.symbol.message'))
+                              .fontSize(10)
+                              .fontColor([Color.White])
+                            Text(formatCompactCount(w.commentCount))
+                              .fontSize(10)
+                              .fontColor(Color.White)
+                          }
+                        }
                       }
+                      .width('100%')
+                      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                      .backgroundColor('rgba(0,0,0,0.48)')
                     }
                     .width('100%')
-                    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                    .backgroundColor('rgba(0,0,0,0.48)')
+                    .aspectRatio(0.75)
                   }
-                  .width('100%')
-                  .aspectRatio(0.75)
-                }
-                .onClick(() => {
-                  this.onOpenWork(w);
-                })
+                  .onClick(() => {
+                    this.onOpenWork(w);
+                  })
 
-                Column({ space: 4 }) {
-                  Text(w.title || '无标题')
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.text_primary'))
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .onClick(() => {
-                      this.onOpenWork(w);
-                    })
+                  Column({ space: 4 }) {
+                    Text(w.title || '无标题')
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(themeTextPrimary(this.paperTheme))
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .onClick(() => {
+                        this.onOpenWork(w);
+                      })
+                  }
+                  .padding(8)
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
                 }
-                .padding(8)
                 .width('100%')
-                .alignItems(HorizontalAlign.Start)
+                .backgroundColor(themeCardBg(this.paperTheme))
+                .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+                .shadow({ radius: 8, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
+                .borderRadius(16)
+                .clip(true)
               }
-              .width('100%')
-              .backgroundColor($r('app.color.card_bg'))
-              .borderRadius(16)
-              .clip(true)
             }
           }, (w: AwemeWork) => w.awemeId)
 
@@ -300,10 +324,13 @@ export struct AuthorProfileSheet {
         .layoutWeight(1)
         .scrollBar(BarState.Off)
       }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 0 })
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 0 })
-    .backgroundColor($r('app.color.page_bg'))
+    .backgroundColor(this.paperTheme ? PAPER_BG_BASE : $r('app.color.page_bg'))
   }
 }

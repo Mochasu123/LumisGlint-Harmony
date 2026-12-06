@@ -1,11 +1,24 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { AccountStatus, AppPreferences, ThemeMode, ToastKind, ViewerTheme } from '../model/DouyinModels';
+import {
+  PAPER_BORDER,
+  SPRING_POP_IN,
+  themeCardBg,
+  themeCardShadow,
+  themeDividerColor,
+  themeInputBg,
+  themePillBg,
+  themeTextPrimary,
+  themeTextSecondary,
+  themeTextTertiary,
+} from '../utils/ThemeAndSpring';
 
 @Component
 export struct SettingsView {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('paperThemeActive') paperTheme: boolean = false;
 
   @Prop accountStatus: AccountStatus = new AccountStatus();
   @Prop preferences: AppPreferences = new AppPreferences();
@@ -47,6 +60,7 @@ export struct SettingsView {
     next.liveAutoLoop = this.preferences.liveAutoLoop;
     next.autoOpenAfterSingleParse = this.preferences.autoOpenAfterSingleParse;
     next.autoCacheLocal = this.preferences.autoCacheLocal;
+    next.paperGlow = this.preferences.paperGlow;
     mutator(next);
     this.onUpdatePrefs(next);
   }
@@ -109,7 +123,7 @@ export struct SettingsView {
         Text('设置')
           .fontSize(22)
           .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
+          .fontColor(themeTextPrimary(this.paperTheme))
           .width('100%')
 
         // Semantic Status Banner + Cookie Import Card
@@ -174,7 +188,9 @@ export struct SettingsView {
           .borderRadius(14)
           .onClick(() => {
             if (this.accountStatus.verified && !this.checkingAccount) {
-              this.cookieSectionExpanded = !this.cookieSectionExpanded;
+              this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
+                this.cookieSectionExpanded = !this.cookieSectionExpanded;
+              });
             }
           })
 
@@ -187,9 +203,9 @@ export struct SettingsView {
               })
                 .height(104)
                 .fontSize(12)
-                .fontColor($r('app.color.text_primary'))
-                .placeholderColor($r('app.color.text_tertiary'))
-                .backgroundColor($r('app.color.input_bg'))
+                .fontColor(themeTextPrimary(this.paperTheme))
+                .placeholderColor(themeTextTertiary(this.paperTheme))
+                .backgroundColor(themeInputBg(this.paperTheme))
                 .borderRadius(14)
                 .padding({ left: 12, right: 34, top: 10, bottom: 10 })
                 .onChange((val: string) => {
@@ -286,22 +302,23 @@ export struct SettingsView {
         }
         .width('100%')
         .padding(14)
-        .backgroundColor($r('app.color.card_bg'))
+        .backgroundColor(themeCardBg(this.paperTheme))
         .borderRadius(20)
-        .shadow({ radius: 10, color: this.isDarkMode ? 'rgba(0,0,0,0.3)' : 'rgba(15,23,42,0.04)', offsetY: 2 })
+        .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+        .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
 
         // Preferences Card
         Column({ space: 12 }) {
           Text('外观与偏好')
             .fontSize(15)
             .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
+            .fontColor(themeTextPrimary(this.paperTheme))
             .width('100%')
 
           Row() {
             Text('深浅外观')
               .fontSize(13)
-              .fontColor($r('app.color.text_primary'))
+              .fontColor(themeTextPrimary(this.paperTheme))
               .layoutWeight(1)
 
             Row({ space: 6 }) {
@@ -313,8 +330,8 @@ export struct SettingsView {
                 Button(pair[1])
                   .height(28)
                   .fontSize(11)
-                  .fontColor(this.preferences.themeMode === pair[0] ? Color.White : $r('app.color.text_secondary'))
-                  .backgroundColor(this.preferences.themeMode === pair[0] ? $r('app.color.accent') : $r('app.color.pill_bg'))
+                  .fontColor(this.preferences.themeMode === pair[0] ? Color.White : themeTextSecondary(this.paperTheme))
+                  .backgroundColor(this.preferences.themeMode === pair[0] ? $r('app.color.accent') : themePillBg(this.paperTheme))
                   .borderRadius(10)
                   .padding({ left: 10, right: 10 })
                   .onClick(() => {
@@ -329,16 +346,71 @@ export struct SettingsView {
           }
           .width('100%')
 
-          Divider().color($r('app.color.divider'))
+          Divider().color(themeDividerColor(this.paperTheme))
+
+          Row({ space: 10 }) {
+            Column({ space: 3 }) {
+              Row({ space: 6 }) {
+                Text('棉纸暖白画册光')
+                  .fontSize(13)
+                  .fontColor(themeTextPrimary(this.paperTheme))
+
+                Row({ space: 3 }) {
+                  Circle().width(9).height(9).fill('#F7F2E8').stroke('rgba(158,134,107,0.45)').strokeWidth(0.8)
+                  Circle().width(9).height(9).fill('#F0D1B4')
+                  Circle().width(9).height(9).fill('#CDDEDC')
+                }
+                .padding({ left: 5, right: 5, top: 3, bottom: 3 })
+                .backgroundColor(themePillBg(this.paperTheme))
+                .borderRadius(8)
+              }
+              Text(
+                this.paperTheme
+                  ? '已启用 · 象牙棉纸底色与杏青双角漫射微光'
+                  : (this.isDarkMode
+                    ? '开启后切至浅色棉纸画册光影（深色模式自动静默）'
+                    : '可选画册质感：象牙棉纸底色、杏青双角微光与宣纸卡片')
+              )
+                .fontSize(11)
+                .fontColor(themeTextTertiary(this.paperTheme))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({
+              type: ToggleType.Switch,
+              isOn: this.preferences.paperGlow,
+            })
+              .selectedColor($r('app.color.accent'))
+              .onChange((isOn: boolean) => {
+                if (isOn === this.preferences.paperGlow) {
+                  return;
+                }
+                const needLightSwitch = isOn && this.isDarkMode;
+                this.updatePref((p: AppPreferences) => {
+                  p.paperGlow = isOn;
+                  if (needLightSwitch) {
+                    p.themeMode = 'light';
+                  }
+                });
+                if (needLightSwitch) {
+                  this.onThemeModeChange('light');
+                  this.onShowToast('success', '已切换至棉纸暖白画册光');
+                }
+              })
+          }
+          .width('100%')
+
+          Divider().color(themeDividerColor(this.paperTheme))
 
           Row() {
             Column({ space: 2 }) {
               Text('大图背景')
                 .fontSize(13)
-                .fontColor($r('app.color.text_primary'))
+                .fontColor(themeTextPrimary(this.paperTheme))
               Text('查看图片/视频时的画布底色')
                 .fontSize(11)
-                .fontColor($r('app.color.text_tertiary'))
+                .fontColor(themeTextTertiary(this.paperTheme))
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
@@ -352,8 +424,8 @@ export struct SettingsView {
                 Button(pair[1])
                   .height(28)
                   .fontSize(11)
-                  .fontColor(this.preferences.viewerTheme === pair[0] ? Color.White : $r('app.color.text_secondary'))
-                  .backgroundColor(this.preferences.viewerTheme === pair[0] ? $r('app.color.accent') : $r('app.color.pill_bg'))
+                  .fontColor(this.preferences.viewerTheme === pair[0] ? Color.White : themeTextSecondary(this.paperTheme))
+                  .backgroundColor(this.preferences.viewerTheme === pair[0] ? $r('app.color.accent') : themePillBg(this.paperTheme))
                   .borderRadius(10)
                   .padding({ left: 10, right: 10 })
                   .onClick(() => {
@@ -367,7 +439,7 @@ export struct SettingsView {
           }
           .width('100%')
 
-          Divider().color($r('app.color.divider'))
+          Divider().color(themeDividerColor(this.paperTheme))
 
           Row() {
             Column({ space: 2 }) {
@@ -558,8 +630,8 @@ export struct SettingsView {
             Button('清空解析工作台')
               .height(36)
               .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-              .backgroundColor($r('app.color.pill_bg'))
+              .fontColor(themeTextSecondary(this.paperTheme))
+              .backgroundColor(themePillBg(this.paperTheme))
               .borderRadius(18)
               .layoutWeight(1)
               .onClick(() => {
@@ -570,20 +642,21 @@ export struct SettingsView {
 
           Text('「清除入库记录」只会忘记哪些照片/视频已存过相册，不会删除相册里的文件。')
             .fontSize(11)
-            .fontColor($r('app.color.text_tertiary'))
+            .fontColor(themeTextTertiary(this.paperTheme))
             .width('100%')
         }
         .width('100%')
         .padding(14)
-        .backgroundColor($r('app.color.card_bg'))
+        .backgroundColor(themeCardBg(this.paperTheme))
         .borderRadius(20)
-        .shadow({ radius: 10, color: this.isDarkMode ? 'rgba(0,0,0,0.3)' : 'rgba(15,23,42,0.04)', offsetY: 2 })
+        .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+        .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
       }
       .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: this.bottomSafeHeight + 100 })
     }
     .width('100%')
     .height('100%')
     .scrollBar(BarState.Off)
-    .backgroundColor($r('app.color.page_bg'))
+    .backgroundColor(this.paperTheme ? Color.Transparent : $r('app.color.page_bg'))
   }
 }
