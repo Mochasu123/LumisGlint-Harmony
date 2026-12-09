@@ -7,13 +7,41 @@ export type LinkType =
   | 'short'
   | 'unknown';
 
-export type WorkFilterType = 'all' | 'video' | 'gallery' | 'live_photo' | 'unsaved';
+export type WorkFilterType = 'all' | 'video' | 'gallery' | 'live_photo' | 'unsaved' | 'favorited';
 
 export type WorkSortMode = 'parsed' | 'likes' | 'publish';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error';
+
+export class GalleryTag {
+  id: string = '';
+  name: string = '';
+  color: string = '#0A59F7';
+  createdAt: number = 0;
+  sortOrder: number = 0;
+}
+
+export class ShareOutcome {
+  ok: boolean = false;
+  sharedCount: number = 0;
+  errorMsg: string = '';
+}
+
+export class StorageSummary {
+  totalWorks: number = 0;
+  cachedWorks: number = 0;
+  videoCount: number = 0;
+  galleryCount: number = 0;
+  livePhotoCount: number = 0;
+  totalBytes: number = 0;
+  videoBytes: number = 0;
+  galleryBytes: number = 0;
+  coverBytes: number = 0;
+  commentCacheBytes: number = 0;
+  missingFileRecords: number = 0;
+}
 
 export interface ParsedLink {
   originalUrl: string;
@@ -73,6 +101,8 @@ export class AwemeWork {
   savedToGallery: boolean = false;
   savedAssetIndices: number[] = [];
   parsedAt: number = 0;
+  tagIds: string[] = [];
+  favorited: boolean = false;
 }
 
 export class AuthorProfile {
@@ -128,6 +158,9 @@ export class CommentItem {
   diggCount: number = 0;
   replyCount: number = 0;
   hasAudio: boolean = false;
+  authorLiked: boolean = false;
+  authorPinned: boolean = false;
+  labelText: string = '';
   images: CommentImageItem[] = [];
   replies: CommentItem[] = [];
   replyCursor: number = 0;
@@ -152,6 +185,10 @@ export class CommentsLoadResult {
   voiceCount: number = 0;
   complete: boolean = true;
   warning: string = '';
+  nextCursor: number = 0;
+  hasMore: boolean = false;
+  cachedAt: number = 0;
+  rateLimited: boolean = false;
 }
 
 export class DownloadHistoryRecord {
@@ -198,6 +235,8 @@ export class AccountStatus {
 }
 
 export type ViewerTheme = 'auto' | 'dark' | 'light';
+export type GalleryAmbientTheme = 'sky' | 'paper' | 'celadon' | 'blossom' | 'sage' | 'slate';
+export type MotionSpringStyle = 'bouncy' | 'linear';
 
 export class AppPreferences {
   downloadGalleryMusic: boolean = true;
@@ -215,8 +254,18 @@ export class AppPreferences {
   autoOpenAfterSingleParse: boolean = false;
   /** Automatically cache parsed works to local sandbox so links never expire. */
   autoCacheLocal: boolean = true;
-  /** Optional "棉纸暖白 (Paper)" gallery ambient glow theme in light appearance. */
+  /** Legacy boolean kept in sync with `galleryTheme !== 'sky'`. */
   paperGlow: boolean = false;
+  /** Curated light-mode gallery ambient light palette (6 styles). */
+  galleryTheme: GalleryAmbientTheme = 'sky';
+  /** Animation physics feel: 'bouncy' (underdamped spring) or 'linear' (critically-damped linear spring). */
+  motionStyle: MotionSpringStyle = 'bouncy';
+  /** Compact 3-column pure-photo gallery view vs 2-column editorial album cards. */
+  galleryCompactGrid: boolean = false;
+  /** User-favorited custom hex colors synced with HdsColorPicker. */
+  favoriteTagColors: string[] = [];
+  /** Subtle tactile haptics on key interactions. */
+  hapticFeedback: boolean = true;
 }
 
 export interface GallerySaveSummary {

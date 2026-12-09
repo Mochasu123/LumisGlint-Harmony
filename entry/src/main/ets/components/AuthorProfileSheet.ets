@@ -2,8 +2,8 @@ import { AuthorProfile, AwemeWork } from '../model/DouyinModels';
 import { formatCompactCount } from '../utils/JsonHelper';
 import { PaperAmbientBackdrop, SpringTouchCard } from './SpringPaperEffects';
 import {
-  PAPER_BG_BASE,
-  PAPER_BORDER,
+  themeBaseBg,
+  themeBorderColor,
   themeCardBg,
   themeCardShadow,
   themeInputBg,
@@ -17,6 +17,7 @@ export struct AuthorProfileSheet {
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
+  @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
 
   @Prop profile: AuthorProfile | null = null;
   @Prop fallbackName: string = '';
@@ -59,7 +60,7 @@ export struct AuthorProfileSheet {
         .width(34)
         .height(34)
         .backgroundColor(themeCardBg(this.paperTheme))
-        .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+        .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
         .onClick(() => {
           this.onClose();
         })
@@ -169,7 +170,7 @@ export struct AuthorProfileSheet {
       .width('100%')
       .padding(14)
       .backgroundColor(themeCardBg(this.paperTheme))
-      .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+      .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
       .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
       .borderRadius(20)
 
@@ -280,7 +281,7 @@ export struct AuthorProfileSheet {
                 }
                 .width('100%')
                 .backgroundColor(themeCardBg(this.paperTheme))
-                .border({ width: this.paperTheme ? 0.75 : 0, color: PAPER_BORDER })
+                .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
                 .shadow({ radius: 8, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
                 .borderRadius(16)
                 .clip(true)
@@ -331,6 +332,6 @@ export struct AuthorProfileSheet {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.paperTheme ? PAPER_BG_BASE : $r('app.color.page_bg'))
+    .backgroundColor(themeBaseBg(this.paperTheme))
   }
 }

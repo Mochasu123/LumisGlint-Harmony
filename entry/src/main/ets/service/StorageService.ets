@@ -3,8 +3,13 @@ import {
   AccountStatus,
   AppPreferences,
   AwemeWork,
+  CommentImageItem,
+  CommentItem,
+  CommentsLoadResult,
   DownloadHistoryRecord,
+  GalleryTag,
   MediaAssetItem,
+  StorageSummary,
 } from '../model/DouyinModels';
 import { filterPreferredImageUrls, filterPreferredVideoUrls } from '../utils/MediaExtractor';
 import { SecureCookieStore } from './SecureCookieStore';
@@ -40,6 +45,11 @@ export class StorageService {
     this.ensureDir(`${this.filesDir}/downloads`);
     this.ensureDir(`${this.filesDir}/works`);
     this.ensureDir(`${this.filesDir}/covers`);
+    this.ensureDir(`${this.filesDir}/comments_cache`);
+  }
+
+  getCommentsCacheRoot(): string {
+    return `${this.filesDir}/comments_cache`;
   }
 
   getFilesDir(): string {
@@ -284,6 +294,8 @@ export class StorageService {
       idx.savedToGallery = w.savedToGallery;
       idx.savedAssetIndices = Array.isArray(w.savedAssetIndices) ? w.savedAssetIndices.slice() : [];
       idx.parsedAt = w.parsedAt;
+      idx.tagIds = Array.isArray(w.tagIds) ? w.tagIds.slice() : [];
+      idx.favorited = Boolean(w.favorited);
       idx.detailLoaded = false;
       idx.assets = [];
       idx.musicUrls = [];
@@ -361,6 +373,10 @@ export class StorageService {
     w.downloaded = Boolean(src.downloaded);
     w.savedToGallery = Boolean(src.savedToGallery);
     w.parsedAt = typeof src.parsedAt === 'number' ? src.parsedAt : 0;
+    w.tagIds = Array.isArray(src.tagIds)
+      ? src.tagIds.filter((t: string) => typeof t === 'string' && t.length > 0)
+      : [];
+    w.favorited = Boolean(src.favorited);
 
     if (isIndexOnly) {
       w.assets = [];
@@ -583,6 +599,12 @@ export class StorageService {
           if (!w.sandboxDir && prev.sandboxDir) {
             w.sandboxDir = prev.sandboxDir;
           }
+        }
+        if (w.tagIds.length === 0 && prev.tagIds.length > 0) {
+          w.tagIds = prev.tagIds.slice();
+        }
+        if (!w.favorited && prev.favorited) {
+          w.favorited = true;
         }
       }
       if (w.assets.length > 0) {
@@ -970,6 +992,38 @@ export class StorageService {
       if (typeof loaded.paperGlow === 'boolean') {
         prefs.paperGlow = loaded.paperGlow;
       }
+      if (
+        loaded.galleryTheme === 'sky' ||
+        loaded.galleryTheme === 'paper' ||
+        loaded.galleryTheme === 'celadon' ||
+        loaded.galleryTheme === 'blossom' ||
+        loaded.galleryTheme === 'sage' ||
+        loaded.galleryTheme === 'slate'
+      ) {
+        prefs.galleryTheme = loaded.galleryTheme;
+        prefs.paperGlow = loaded.galleryTheme !== 'sky';
+      } else {
+        prefs.galleryTheme = prefs.paperGlow ? 'paper' : 'sky';
+      }
+      if (loaded.motionStyle === 'bouncy' || loaded.motionStyle === 'linear') {
+        prefs.motionStyle = loaded.motionStyle;
+      }
+      if (typeof loaded.galleryCompactGrid === 'boolean') {
+        prefs.galleryCompactGrid = loaded.galleryCompactGrid;
+      }
+      if (Array.isArray(loaded.favoriteTagColors)) {
+        const cleanedColors: string[] = [];
+        for (let i = 0; i < loaded.favoriteTagColors.length; i++) {
+          const c = loaded.favoriteTagColors[i];
+          if (typeof c === 'string' && c.trim().length > 0) {
+            cleanedColors.push(c.trim());
+          }
+        }
+        prefs.favoriteTagColors = cleanedColors.slice(0, 12);
+      }
+      if (typeof loaded.hapticFeedback === 'boolean') {
+        prefs.hapticFeedback = loaded.hapticFeedback;
+      }
     } catch {
       // use defaults
     }
@@ -989,5 +1043,293 @@ export class StorageService {
 
   savePreferences(prefs: AppPreferences): void {
     this.writeTextFile('app_prefs.json', JSON.stringify(prefs));
+  }
+
+  // ---------------------------------------------------------------- Gallery Tags
+
+  loadTags(): GalleryTag[] {
+    const raw = this.readTextFile('gallery_tags.json').trim();
+    if (!raw) {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as GalleryTag[];
+      if (!Array.isArray(arr)) {
+        return [];
+      }
+      const out: GalleryTag[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const src = arr[i];
+        if (!src || typeof src.id !== 'string' || !src.id || typeof src.name !== 'string' || !src.name.trim()) {
+          continue;
+        }
+        const tag = new GalleryTag();
+        tag.id = src.id;
+        tag.name = src.name.trim();
+        tag.color = typeof src.color === 'string' && src.color.trim().length > 0 ? src.color.trim() : '#0A59F7';
+        tag.createdAt = typeof src.createdAt === 'number' ? src.createdAt : 0;
+        tag.sortOrder = typeof src.sortOrder === 'number' ? src.sortOrder : i;
+        out.push(tag);
+      }
+      out.sort((a: GalleryTag, b: GalleryTag) => a.sortOrder - b.sortOrder);
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  saveTags(tags: GalleryTag[]): void {
+    const normalized: GalleryTag[] = [];
+    for (let i = 0; i < tags.length; i++) {
+      const src = tags[i];
+      const t = new GalleryTag();
+      t.id = src.id;
+      t.name = src.name.trim();
+      t.color = src.color;
+      t.createdAt = src.createdAt || Date.now();
+      t.sortOrder = i;
+      normalized.push(t);
+    }
+    this.writeTextFileAsync('gallery_tags.json', JSON.stringify(normalized));
+  }
+
+  // ---------------------------------------------------------------- Persistent Comment Cache (Anti-Ban)
+
+  private commentCacheRelPath(awemeId: string): string {
+    const safe = awemeId.replace(/[^A-Za-z0-9_-]/g, '_');
+    return `comments_cache/${safe}.json`;
+  }
+
+  private hydrateCommentItem(raw: CommentItem): CommentItem {
+    const item = new CommentItem();
+    item.cid = typeof raw.cid === 'string' ? raw.cid : '';
+    item.nickname = typeof raw.nickname === 'string' ? raw.nickname : '匿名';
+    item.avatarUrl = typeof raw.avatarUrl === 'string' ? raw.avatarUrl : '';
+    item.text = typeof raw.text === 'string' ? raw.text : '';
+    item.timeText = typeof raw.timeText === 'string' ? raw.timeText : '';
+    item.createTime = typeof raw.createTime === 'number' ? raw.createTime : 0;
+    item.ipLabel = typeof raw.ipLabel === 'string' ? raw.ipLabel : '';
+    item.diggCount = typeof raw.diggCount === 'number' ? raw.diggCount : 0;
+    item.replyCount = typeof raw.replyCount === 'number' ? raw.replyCount : 0;
+    item.hasAudio = Boolean(raw.hasAudio);
+    item.authorLiked = Boolean(raw.authorLiked);
+    item.authorPinned = Boolean(raw.authorPinned);
+    item.labelText = typeof raw.labelText === 'string' ? raw.labelText : '';
+    item.replyCursor = typeof raw.replyCursor === 'number' ? raw.replyCursor : 0;
+    item.replyHasMore = Boolean(raw.replyHasMore);
+    item.repliesLoaded = Boolean(raw.repliesLoaded);
+    item.repliesExpanded = false;
+    if (Array.isArray(raw.images)) {
+      for (let i = 0; i < raw.images.length; i++) {
+        item.images.push(this.hydrateCommentImage(raw.images[i]));
+      }
+    }
+    if (Array.isArray(raw.replies)) {
+      for (let i = 0; i < raw.replies.length; i++) {
+        item.replies.push(this.hydrateCommentItem(raw.replies[i]));
+      }
+    }
+    return item;
+  }
+
+  private hydrateCommentImage(raw: CommentImageItem): CommentImageItem {
+    const img = new CommentImageItem();
+    img.key = typeof raw.key === 'string' ? raw.key : '';
+    img.commentId = typeof raw.commentId === 'string' ? raw.commentId : '';
+    img.index = typeof raw.index === 'number' ? raw.index : 0;
+    img.nickname = typeof raw.nickname === 'string' ? raw.nickname : '';
+    img.previewUrl = typeof raw.previewUrl === 'string' ? raw.previewUrl : '';
+    img.originUrls = Array.isArray(raw.originUrls) ? raw.originUrls.slice() : [];
+    img.liveVideoUrls = Array.isArray(raw.liveVideoUrls) ? raw.liveVideoUrls.slice() : [];
+    img.isLive = Boolean(raw.isLive);
+    img.width = typeof raw.width === 'number' ? raw.width : 0;
+    img.height = typeof raw.height === 'number' ? raw.height : 0;
+    img.localImagePath = typeof raw.localImagePath === 'string' ? raw.localImagePath : '';
+    img.localVideoPath = typeof raw.localVideoPath === 'string' ? raw.localVideoPath : '';
+    img.savedToGallery = Boolean(raw.savedToGallery);
+    return img;
+  }
+
+  loadCachedComments(awemeId: string, maxAgeMs: number = 24 * 60 * 60 * 1000): CommentsLoadResult | null {
+    if (!awemeId || !this.filesDir) {
+      return null;
+    }
+    const raw = this.readTextFile(this.commentCacheRelPath(awemeId)).trim();
+    if (!raw) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw) as CommentsLoadResult;
+      const cachedAt = typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0;
+      if (cachedAt > 0 && maxAgeMs > 0 && (Date.now() - cachedAt) > maxAgeMs) {
+        return null;
+      }
+      const out = new CommentsLoadResult();
+      out.awemeId = parsed.awemeId || awemeId;
+      out.voiceCount = typeof parsed.voiceCount === 'number' ? parsed.voiceCount : 0;
+      out.complete = Boolean(parsed.complete);
+      out.warning = typeof parsed.warning === 'string' ? parsed.warning : '';
+      out.nextCursor = typeof parsed.nextCursor === 'number' ? parsed.nextCursor : 0;
+      out.hasMore = Boolean(parsed.hasMore);
+      out.cachedAt = cachedAt;
+      if (Array.isArray(parsed.comments)) {
+        for (let i = 0; i < parsed.comments.length; i++) {
+          out.comments.push(this.hydrateCommentItem(parsed.comments[i]));
+        }
+      }
+      if (Array.isArray(parsed.images)) {
+        for (let i = 0; i < parsed.images.length; i++) {
+          out.images.push(this.hydrateCommentImage(parsed.images[i]));
+        }
+      }
+      return out.comments.length > 0 ? out : null;
+    } catch {
+      return null;
+    }
+  }
+
+  saveCachedComments(result: CommentsLoadResult): void {
+    if (!result || !result.awemeId || !this.filesDir || result.comments.length === 0) {
+      return;
+    }
+    this.ensureDir(`${this.filesDir}/comments_cache`);
+    const snap = new CommentsLoadResult();
+    snap.awemeId = result.awemeId;
+    snap.comments = result.comments.slice(0, 120);
+    snap.images = result.images.slice(0, 160);
+    snap.voiceCount = result.voiceCount;
+    snap.complete = result.complete;
+    snap.warning = result.warning;
+    snap.nextCursor = result.nextCursor;
+    snap.hasMore = result.hasMore;
+    snap.cachedAt = result.cachedAt > 0 ? result.cachedAt : Date.now();
+    this.writeTextFileAsync(this.commentCacheRelPath(result.awemeId), JSON.stringify(snap));
+    this.pruneCommentsCacheDir(30);
+  }
+
+  private pruneCommentsCacheDir(maxFiles: number): void {
+    if (!this.filesDir) {
+      return;
+    }
+    const dir = `${this.filesDir}/comments_cache`;
+    try {
+      const names = fs.listFileSync(dir);
+      if (names.length <= maxFiles) {
+        return;
+      }
+      const entries: Array<[string, number]> = [];
+      for (let i = 0; i < names.length; i++) {
+        const full = `${dir}/${names[i]}`;
+        try {
+          const st = fs.statSync(full);
+          entries.push([full, st.mtime]);
+        } catch {
+          // ignore
+        }
+      }
+      entries.sort((a: [string, number], b: [string, number]) => b[1] - a[1]);
+      for (let i = maxFiles; i < entries.length; i++) {
+        try {
+          fs.unlinkSync(entries[i][0]);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  clearCommentsCache(): number {
+    if (!this.filesDir) {
+      return 0;
+    }
+    const dir = `${this.filesDir}/comments_cache`;
+    let removed = 0;
+    try {
+      const names = fs.listFileSync(dir);
+      for (let i = 0; i < names.length; i++) {
+        try {
+          fs.unlinkSync(`${dir}/${names[i]}`);
+          removed += 1;
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return removed;
+  }
+
+  // ---------------------------------------------------------------- Storage Analytics (Replaces History Tab)
+
+  private calcDirSizeRecursive(dirPath: string): number {
+    if (!dirPath) {
+      return 0;
+    }
+    let total = 0;
+    try {
+      if (!fs.accessSync(dirPath)) {
+        return 0;
+      }
+      const entries = fs.listFileSync(dirPath);
+      for (let i = 0; i < entries.length; i++) {
+        const p = `${dirPath}/${entries[i]}`;
+        try {
+          const st = fs.statSync(p);
+          if (st.isDirectory()) {
+            total += this.calcDirSizeRecursive(p);
+          } else {
+            total += st.size;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return total;
+  }
+
+  computeStorageSummary(works: AwemeWork[], history: DownloadHistoryRecord[]): StorageSummary {
+    const s = new StorageSummary();
+    s.totalWorks = works.length;
+    for (let i = 0; i < works.length; i++) {
+      const w = works[i];
+      if (w.downloaded) {
+        s.cachedWorks += 1;
+      }
+      if (w.mediaType === 'video') {
+        s.videoCount += 1;
+      } else {
+        s.galleryCount += 1;
+        if (w.isLivePhoto) {
+          s.livePhotoCount += 1;
+        }
+      }
+    }
+    for (let i = 0; i < history.length; i++) {
+      const rec = history[i];
+      if (!rec.fileExists) {
+        s.missingFileRecords += 1;
+        continue;
+      }
+      const sz = rec.totalSizeBytes > 0 ? rec.totalSizeBytes : 0;
+      if (rec.awemeType === 'video') {
+        s.videoBytes += sz;
+      } else {
+        s.galleryBytes += sz;
+      }
+    }
+    s.coverBytes = this.calcDirSizeRecursive(this.getCoversRoot());
+    s.commentCacheBytes = this.calcDirSizeRecursive(this.getCommentsCacheRoot());
+    const downloadsDisk = this.calcDirSizeRecursive(this.getDownloadsRoot());
+    s.totalBytes = downloadsDisk + s.coverBytes + s.commentCacheBytes;
+    if (s.videoBytes + s.galleryBytes === 0 && downloadsDisk > 0) {
+      s.galleryBytes = downloadsDisk;
+    }
+    return s;
   }
 }

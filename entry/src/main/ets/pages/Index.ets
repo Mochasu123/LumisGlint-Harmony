@@ -1,6 +1,6 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { SymbolGlyphModifier, uiMaterial, window } from '@kit.ArkUI';
+import { SymbolGlyphModifier, window } from '@kit.ArkUI';
 import { HdsTabs, HdsTabsController, hdsMaterial } from '@kit.UIDesignKit';
 import app from '@system.app';
 import {
@@ -12,13 +12,15 @@ import {
   CommentItem,
   CommentsLoadResult,
   DownloadHistoryRecord,
+  GalleryTag,
   MediaAssetItem,
+  StorageSummary,
   ThemeMode,
   ToastKind,
-  WorkSortMode,
 } from '../model/DouyinModels';
 import { DouyinWebBridge } from '../service/DouyinWebBridge';
 import { MediaDownloadService } from '../service/MediaDownloadService';
+import { ShareService } from '../service/ShareService';
 import { StorageService } from '../service/StorageService';
 import {
   extractUrlsFromText,
@@ -29,26 +31,32 @@ import {
 import { ParseView } from '../components/ParseView';
 import { DouyinFeedView } from '../components/DouyinFeedView';
 import { CommentImageLightbox, CommentsView } from '../components/CommentsView';
-import { HistoryView } from '../components/HistoryView';
 import { SettingsView } from '../components/SettingsView';
 import { MediaViewerSheet } from '../components/MediaViewerSheet';
 import { AuthorProfileSheet } from '../components/AuthorProfileSheet';
 import { PaperAmbientBackdrop } from '../components/SpringPaperEffects';
+import { TagManagerSheet } from '../components/TagManagerSheet';
+import { StorageManageSheet } from '../components/StorageManageSheet';
 import {
-  PAPER_BG_BASE,
-  PAPER_DOCK_MASK,
-  SPRING_SPLASH_REVEAL,
+  glassFloatingCapsule,
+  glassSheetSurface,
+  glassToastSurface,
   springModalTransition,
   springSheetSlideUpTransition,
   springToastTransition,
+  themeBaseBg,
+  themeDockMask,
+  themeTextPrimary,
 } from '../utils/ThemeAndSpring';
 
 const COOKIE_REVERIFY_INTERVAL_MS = 15 * 24 * 60 * 60 * 1000;
-/** Pixel size of resources/base/media/startIcon.png (the system start window centers it 1:1). */
 const START_ICON_PX = 288;
-/** Re-pasting a work parsed within this window reuses the cached detail instead of refetching. */
 const REPARSE_REUSE_MS = 6 * 60 * 60 * 1000;
 const PARSE_CONCURRENCY = 3;
+
+const TAB_GALLERY = 0;
+const TAB_COMMENTS = 1;
+const TAB_SETTINGS = 2;
 
 class ParseOneResult {
   works: AwemeWork[] = [];
@@ -62,27 +70,34 @@ struct Index {
   private bridge: DouyinWebBridge = DouyinWebBridge.getInstance();
   private storage: StorageService = StorageService.getInstance();
   private downloader: MediaDownloadService = MediaDownloadService.getInstance();
+  private shareService: ShareService = ShareService.getInstance();
 
   private tabsController: HdsTabsController = new HdsTabsController();
   private parseGridScroller: Scroller = new Scroller();
   private commentsListScroller: Scroller = new Scroller();
-  private historyListScroller: Scroller = new Scroller();
   private settingsScroller: Scroller = new Scroller();
 
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') @Watch('onDarkModeChanged') isDarkMode: boolean = false;
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
+  @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
+  @StorageProp('motionStyle') motionStyle: string = 'bouncy';
   @StorageProp('pendingSharedTick') @Watch('onPendingShareChanged') pendingSharedTick: number = 0;
   @State tabMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.ADAPTIVE;
   @State tabMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
 
-  @State currentTabIndex: number = 0;
+  @State currentTabIndex: number = TAB_GALLERY;
+  @State roamVisible: boolean = false;
+  @State roamCommentDrawerOpen: boolean = false;
+  @State roamCloseDrawerTick: number = 0;
   @State works: AwemeWork[] = [];
+  @State tags: GalleryTag[] = [];
   @State parsing: boolean = false;
   @State parseStatusMsg: string = '';
   @State parseSuccessTick: number = 0;
   @State downloadingId: string = '';
+  @State busySharing: boolean = false;
 
   @State viewerWork: AwemeWork | null = null;
   @State viewerBusyGallery: boolean = false;
@@ -101,14 +116,30 @@ struct Index {
   @State authorHasMore: boolean = false;
   @State authorErrorMsg: string = '';
 
+  // Shared Comments State (serves both Tab 1 Roam bottom drawer & Tab 2 Comments!)
   @State commentTargetId: string = '';
   @State commentsList: CommentItem[] = [];
   @State commentImages: CommentImageItem[] = [];
   @State commentVoiceCount: number = 0;
   @State commentsLoading: boolean = false;
+  @State commentsLoadingMore: boolean = false;
+  @State commentsHasMore: boolean = false;
+  @State commentsNextCursor: number = 0;
+  @State commentsRateLimited: boolean = false;
   @State loadingReplyCid: string = '';
   @State commentsWarning: string = '';
   private commentsCache: Map<string, CommentsLoadResult> = new Map();
+
+  // Roam Full-Screen Layer Jump State
+  @State roamJumpWorkId: string = '';
+  @State roamJumpTick: number = 0;
+
+  // Tag & Storage Native Liquid Glass Sheets
+  @State tagSheetOpen: boolean = false;
+  @State tagSheetWork: AwemeWork | null = null;
+  @State tagSheetBatchIds: string[] = [];
+  @State storageSheetOpen: boolean = false;
+  @State storageSummary: StorageSummary = new StorageSummary();
 
   @State historyRecords: DownloadHistoryRecord[] = [];
   @State accountStatus: AccountStatus = new AccountStatus();
@@ -125,10 +156,8 @@ struct Index {
   @State bridgeMounted: boolean = false;
   @State clipboardCheckTick: number = 0;
   @State backgroundCaching: boolean = false;
-  @State galleryFeedMode: boolean = false;
-  @State galleryFeedFilterIdx: number = 0;
-  @State galleryFeedSortMode: WorkSortMode = 'parsed';
   @State pageForeground: boolean = true;
+
   private cacheDir: string = '';
   private toastTimerId: number = -1;
   private splashIconVp: number = 88;
@@ -138,13 +167,11 @@ struct Index {
 
   aboutToAppear(): void {
     try {
-      // Image memory cache is OFF by default (count 0): every viewer open / swipe back
-      // re-decoded from disk. Keep decoded covers & slides around.
       app.setImageCacheCount(240);
       app.setImageRawDataCacheSize(96 * 1024 * 1024);
       app.setImageFileCacheSize(512 * 1024 * 1024);
     } catch (_e) {
-      // ignore on unsupported platforms
+      // ignore
     }
     try {
       this.splashIconVp = this.getUIContext().px2vp(START_ICON_PX);
@@ -164,15 +191,19 @@ struct Index {
       this.tabMaterialType = hdsMaterial.MaterialType.ADAPTIVE;
       this.tabMaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
     }
-    this.tabsController.bindScroller(0, this.parseGridScroller);
-    this.tabsController.bindScroller(1, this.commentsListScroller);
-    this.tabsController.bindScroller(2, this.historyListScroller);
-    this.tabsController.bindScroller(3, this.settingsScroller);
+
+    this.tabsController.bindScroller(TAB_GALLERY, this.parseGridScroller);
+    this.tabsController.bindScroller(TAB_COMMENTS, this.commentsListScroller);
+    this.tabsController.bindScroller(TAB_SETTINGS, this.settingsScroller);
 
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.cacheDir = ctx.cacheDir;
     this.storage.init(ctx.filesDir);
+    // Guarantee zero leftover ephemeral share files at cold start
+    this.shareService.cleanupTempShareDir(this.cacheDir);
+
     this.works = this.storage.loadWorkspaceWorks();
+    this.tags = this.storage.loadTags();
     this.preferences = this.storage.loadPreferences();
     this.syncPaperThemeStorage();
     this.applyThemeMode(this.preferences.themeMode);
@@ -180,6 +211,7 @@ struct Index {
     this.bridge.setCaptchaListener((visible: boolean) => {
       this.captchaOverlayVisible = visible;
     });
+
     const cached = this.storage.loadCachedAccountStatus();
     let needsVerify = false;
     if (this.savedCookiePreview.length === 0) {
@@ -198,43 +230,40 @@ struct Index {
       needsVerify = true;
     }
 
-    // First frame first: everything below is not needed to paint the gallery.
+    // First frame first — fast, whisper-clean 180ms optical dissolve into live gallery
     setTimeout(() => {
       this.startSplashExit();
-    }, 32);
+    }, 16);
     setTimeout(() => {
-      // History tab is off-screen at launch; its JSON parse + per-file access() checks
-      // no longer block the first frame.
       this.historyRecords = this.storage.loadHistory(true);
+      this.refreshStorageSummary();
       if (needsVerify) {
         void this.refreshAccountStatus(false);
       }
-      // Gently backfill permanent local covers so the gallery never relies on expiring CDN links.
       setTimeout(() => {
         this.syncCrossProcessShareQueues();
         void this.backfillLocalCovers();
       }, 900);
-    }, 900);
+    }, 650);
   }
 
-  /** Fade + gently scale the in-app splash (identical to the system start window) into the gallery. */
   private startSplashExit(): void {
     if (this.splashExiting) {
       return;
     }
     this.getUIContext().animateTo({
-      curve: SPRING_SPLASH_REVEAL,
+      duration: 180,
+      curve: Curve.FastOutSlowIn,
       onFinish: () => {
         this.splashVisible = false;
-        // Mount the hidden ArkWeb bridge only after the reveal animation: creating the
-        // Web engine costs ~150-250ms of UI thread time and would stutter the splash.
         this.bridgeMounted = true;
         setTimeout(() => {
           try {
-            this.tabsController.preloadItems([1, 2, 3]);
+            this.tabsController.preloadItems([TAB_COMMENTS, TAB_SETTINGS]);
           } catch (_e) {
+            // ignore
           }
-        }, 1200);
+        }, 900);
       },
     }, () => {
       this.splashExiting = true;
@@ -244,14 +273,11 @@ struct Index {
   aboutToDisappear(): void {
     this.tabsController.unbindScroller(this.parseGridScroller);
     this.tabsController.unbindScroller(this.commentsListScroller);
-    this.tabsController.unbindScroller(this.historyListScroller);
     this.tabsController.unbindScroller(this.settingsScroller);
   }
 
   onPageShow(): void {
     this.pageForeground = true;
-    // Returning from Douyin after "复制链接" or ShareExtensionAbility:
-    // sync any works written by `:share` and light up the paste button if a URL is waiting.
     this.clipboardCheckTick += 1;
     this.syncCrossProcessShareQueues();
     this.consumePendingShare();
@@ -266,11 +292,16 @@ struct Index {
     this.consumePendingShare();
   }
 
+  private refreshStorageSummary(): void {
+    this.storageSummary = this.storage.computeStorageSummary(this.works, this.historyRecords);
+  }
+
   private syncCrossProcessShareQueues(): void {
     const dirty = this.storage.consumeShareDirtyToken();
     if (dirty) {
       this.works = this.storage.loadWorkspaceWorks();
       this.parseSuccessTick += 1;
+      this.refreshStorageSummary();
     }
 
     const pendingCacheIds = this.storage.consumePendingCacheIds();
@@ -295,8 +326,7 @@ struct Index {
       }
       this.viewerWork = null;
       this.authorSheetVisible = false;
-      this.tabsController.changeIndex(0);
-      this.currentTabIndex = 0;
+      this.switchToTab(TAB_GALLERY);
       void this.handleParseLinks(pendingTexts.join('\n'), false);
     }
   }
@@ -307,9 +337,7 @@ struct Index {
       AppStorage.setOrCreate('pendingShareOpenTab', -1);
       this.viewerWork = null;
       this.authorSheetVisible = false;
-      this.setGalleryFeedMode(false);
-      this.tabsController.changeIndex(openTab);
-      this.currentTabIndex = openTab;
+      this.switchToTab(Math.min(TAB_SETTINGS, openTab));
     }
 
     const shareErr = AppStorage.get<string>('pendingShareErrorMsg') || '';
@@ -328,10 +356,33 @@ struct Index {
     }
     this.viewerWork = null;
     this.authorSheetVisible = false;
-    this.setGalleryFeedMode(false);
-    this.tabsController.changeIndex(0);
-    this.currentTabIndex = 0;
+    this.switchToTab(TAB_GALLERY);
     void this.handleParseLinks(shared, false);
+  }
+
+  private switchToTab(idx: number): void {
+    this.roamVisible = false;
+    this.roamCommentDrawerOpen = false;
+    this.tabsController.changeIndex(idx);
+    this.currentTabIndex = idx;
+    if (idx === TAB_SETTINGS) {
+      this.refreshStorageSummary();
+    }
+    this.syncOverlaySystemBar();
+  }
+
+  private openRoamOverlay(jumpWorkId: string = ''): void {
+    this.roamJumpWorkId = jumpWorkId;
+    this.roamJumpTick += 1;
+    this.roamCommentDrawerOpen = false;
+    this.roamVisible = true;
+    this.syncOverlaySystemBar();
+  }
+
+  private closeRoamOverlay(): void {
+    this.roamVisible = false;
+    this.roamCommentDrawerOpen = false;
+    this.syncOverlaySystemBar();
   }
 
   onBackPress(): boolean {
@@ -345,6 +396,7 @@ struct Index {
     }
     if (this.viewerWork !== null) {
       this.viewerWork = null;
+      this.syncOverlaySystemBar();
       return true;
     }
     if (this.authorSheetVisible) {
@@ -352,18 +404,38 @@ struct Index {
       this.syncOverlaySystemBar();
       return true;
     }
-    if (this.galleryFeedMode) {
-      this.setGalleryFeedMode(false);
+    if (this.tagSheetOpen) {
+      this.tagSheetOpen = false;
+      return true;
+    }
+    if (this.storageSheetOpen) {
+      this.storageSheetOpen = false;
+      return true;
+    }
+    if (this.roamVisible) {
+      if (this.roamCommentDrawerOpen) {
+        this.roamCloseDrawerTick += 1;
+        return true;
+      }
+      this.closeRoamOverlay();
+      return true;
+    }
+    if (this.currentTabIndex !== TAB_GALLERY) {
+      this.switchToTab(TAB_GALLERY);
       return true;
     }
     return false;
+  }
+
+  private isDarkTabStage(): boolean {
+    return this.roamVisible && !this.authorSheetVisible;
   }
 
   private syncOverlaySystemBar(): void {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       window.getLastWindow(ctx).then((win: window.Window) => {
-        const useWhiteIcons = this.isDarkMode || (this.galleryFeedMode && !this.authorSheetVisible);
+        const useWhiteIcons = this.isDarkMode || this.isDarkTabStage();
         const barContentColor = useWhiteIcons
           ? '#FFFFFF'
           : (this.paperTheme ? '#24201C' : '#111827');
@@ -381,18 +453,19 @@ struct Index {
     }
   }
 
-  private setGalleryFeedMode(active: boolean): void {
-    this.galleryFeedMode = active;
+  onDarkModeChanged(): void {
+    this.syncPaperThemeStorage();
     this.syncOverlaySystemBar();
   }
 
-  onDarkModeChanged(): void {
-    this.syncPaperThemeStorage();
-  }
-
   private syncPaperThemeStorage(): void {
-    AppStorage.setOrCreate('paperGlowPref', this.preferences.paperGlow);
-    AppStorage.setOrCreate('paperThemeActive', !this.isDarkMode && this.preferences.paperGlow);
+    const gt = this.preferences.galleryTheme || (this.preferences.paperGlow ? 'paper' : 'sky');
+    const hasAmbient = gt !== 'sky';
+    AppStorage.setOrCreate('galleryThemePref', gt);
+    AppStorage.setOrCreate('paperGlowPref', hasAmbient);
+    AppStorage.setOrCreate('paperThemeActive', !this.isDarkMode && hasAmbient);
+    AppStorage.setOrCreate('galleryThemeId', this.isDarkMode ? 'sky' : gt);
+    AppStorage.setOrCreate('motionStyle', this.preferences.motionStyle || 'bouncy');
   }
 
   private applyThemeMode(mode: ThemeMode): void {
@@ -406,13 +479,17 @@ struct Index {
     try {
       ctx.getApplicationContext().setColorMode(colorMode);
     } catch {
-      // ignore unsupported platform
+      // ignore
     }
+    const gt = this.preferences.galleryTheme || (this.preferences.paperGlow ? 'paper' : 'sky');
     if (mode === 'light') {
-      AppStorage.setOrCreate('paperThemeActive', this.preferences.paperGlow);
+      AppStorage.setOrCreate('paperThemeActive', gt !== 'sky');
+      AppStorage.setOrCreate('galleryThemeId', gt);
     } else if (mode === 'dark') {
       AppStorage.setOrCreate('paperThemeActive', false);
+      AppStorage.setOrCreate('galleryThemeId', 'sky');
     }
+    this.syncOverlaySystemBar();
   }
 
   private showToast(kind: ToastKind, msg: string): void {
@@ -424,8 +501,10 @@ struct Index {
     this.toastTimerId = setTimeout(() => {
       this.toastText = '';
       this.toastTimerId = -1;
-    }, 3600);
+    }, 3400);
   }
+
+  // ---------------------------------------------------------------- Account / Cookie
 
   private async refreshAccountStatus(notify: boolean): Promise<void> {
     if (!this.bridgeMounted) {
@@ -479,10 +558,25 @@ struct Index {
     }
   }
 
+  // ---------------------------------------------------------------- Works, Tags & Favorites
+
   private upsertWorksFront(newWorks: AwemeWork[]): void {
+    const existingById = new Map<string, AwemeWork>();
+    for (let i = 0; i < this.works.length; i++) {
+      existingById.set(this.works[i].awemeId, this.works[i]);
+    }
     const idSet = new Set<string>();
     for (let i = 0; i < newWorks.length; i++) {
       const nw = newWorks[i];
+      const prev = existingById.get(nw.awemeId);
+      if (prev) {
+        if (nw.tagIds.length === 0 && prev.tagIds.length > 0) {
+          nw.tagIds = prev.tagIds.slice();
+        }
+        if (!nw.favorited && prev.favorited) {
+          nw.favorited = true;
+        }
+      }
       idSet.add(nw.awemeId);
       if (nw.detailLoaded && nw.assets.length > 0) {
         nw.assetCount = nw.assets.length;
@@ -498,6 +592,7 @@ struct Index {
     }
     this.works = merged;
     this.storage.saveWorkspaceWorks(this.works);
+    this.refreshStorageSummary();
     void this.cacheCoversForWorks(newWorks);
   }
 
@@ -526,11 +621,282 @@ struct Index {
     }
   }
 
+  private handleSetWorkFavorite(work: AwemeWork, fav: boolean): void {
+    if (!work || !work.awemeId) {
+      return;
+    }
+    work.favorited = fav;
+    for (let i = 0; i < this.works.length; i++) {
+      if (this.works[i].awemeId === work.awemeId) {
+        this.works[i].favorited = fav;
+        break;
+      }
+    }
+    this.works = this.works.slice();
+    this.storage.saveWorkspaceWorks(this.works);
+    this.gallerySaveTick += 1;
+  }
+
+  private handleCreateOrUpdateTag(tag: GalleryTag): void {
+    const next: GalleryTag[] = [];
+    let updated = false;
+    for (let i = 0; i < this.tags.length; i++) {
+      if (this.tags[i].id === tag.id) {
+        tag.sortOrder = i;
+        next.push(tag);
+        updated = true;
+      } else {
+        next.push(this.tags[i]);
+      }
+    }
+    if (!updated) {
+      tag.sortOrder = next.length;
+      next.push(tag);
+    }
+    this.tags = next;
+    this.storage.saveTags(next);
+    this.showToast('success', updated ? `已更新标签「${tag.name}」` : `已创建标签「${tag.name}」`);
+  }
+
+  private handleDeleteTag(tagId: string): void {
+    const nextTags = this.tags.filter((t: GalleryTag) => t.id !== tagId);
+    this.tags = nextTags;
+    this.storage.saveTags(nextTags);
+
+    let changedWorks = false;
+    for (let i = 0; i < this.works.length; i++) {
+      const tids = this.works[i].tagIds;
+      if (Array.isArray(tids) && tids.indexOf(tagId) >= 0) {
+        this.works[i].tagIds = tids.filter((x: string) => x !== tagId);
+        changedWorks = true;
+      }
+    }
+    if (changedWorks) {
+      this.works = this.works.slice();
+      this.storage.saveWorkspaceWorks(this.works);
+    }
+    this.showToast('info', '标签已删除');
+  }
+
+  private handleToggleWorkTag(workId: string, tagId: string): void {
+    for (let i = 0; i < this.works.length; i++) {
+      if (this.works[i].awemeId === workId) {
+        const cur = Array.isArray(this.works[i].tagIds) ? this.works[i].tagIds.slice() : [];
+        const idx = cur.indexOf(tagId);
+        if (idx >= 0) {
+          cur.splice(idx, 1);
+        } else {
+          cur.push(tagId);
+        }
+        this.works[i].tagIds = cur;
+        if (this.viewerWork && this.viewerWork.awemeId === workId) {
+          this.viewerWork.tagIds = cur.slice();
+        }
+        break;
+      }
+    }
+    this.works = this.works.slice();
+    this.storage.saveWorkspaceWorks(this.works);
+  }
+
+  private handleApplyBatchTags(tagIds: string[]): void {
+    if (this.tagSheetBatchIds.length === 0 || tagIds.length === 0) {
+      return;
+    }
+    const idSet = new Set<string>(this.tagSheetBatchIds);
+    for (let i = 0; i < this.works.length; i++) {
+      const w = this.works[i];
+      if (!idSet.has(w.awemeId)) {
+        continue;
+      }
+      const cur = Array.isArray(w.tagIds) ? w.tagIds.slice() : [];
+      for (let t = 0; t < tagIds.length; t++) {
+        if (cur.indexOf(tagIds[t]) < 0) {
+          cur.push(tagIds[t]);
+        }
+      }
+      w.tagIds = cur;
+    }
+    this.works = this.works.slice();
+    this.storage.saveWorkspaceWorks(this.works);
+    this.showToast('success', `已为 ${this.tagSheetBatchIds.length} 个作品贴上标签`);
+    this.tagSheetBatchIds = [];
+  }
+
+  private openTagSheetForWork(work: AwemeWork): void {
+    this.tagSheetWork = work;
+    this.tagSheetBatchIds = [];
+    this.tagSheetOpen = true;
+  }
+
+  private openTagSheetForBatch(ids: string[]): void {
+    this.tagSheetWork = null;
+    this.tagSheetBatchIds = ids.slice();
+    this.tagSheetOpen = true;
+  }
+
+  private openTagManager(): void {
+    this.tagSheetWork = null;
+    this.tagSheetBatchIds = [];
+    this.tagSheetOpen = true;
+  }
+
+  private handleRemoveWorks(ids: string[], deleteFiles: boolean): void {
+    const idSet = new Set<string>(ids);
+    const removedWorks: AwemeWork[] = [];
+    const keptWorks: AwemeWork[] = [];
+    for (let i = 0; i < this.works.length; i++) {
+      if (idSet.has(this.works[i].awemeId)) {
+        removedWorks.push(this.works[i]);
+      } else {
+        keptWorks.push(this.works[i]);
+      }
+    }
+    this.works = keptWorks;
+    this.storage.saveWorkspaceWorks(keptWorks);
+
+    let filesDeleted = 0;
+    for (let i = 0; i < removedWorks.length; i++) {
+      const w = removedWorks[i];
+      if (deleteFiles) {
+        const full = this.storage.hydrateWorkDetail(w);
+        const paths: string[] = [];
+        for (let a = 0; a < full.assets.length; a++) {
+          if (full.assets[a].localImagePath) {
+            paths.push(full.assets[a].localImagePath);
+          }
+          if (full.assets[a].localVideoPath) {
+            paths.push(full.assets[a].localVideoPath);
+          }
+        }
+        if (full.localMusicPath) {
+          paths.push(full.localMusicPath);
+        }
+        filesDeleted += this.downloader.deleteSandboxFiles(full.sandboxDir, paths);
+      }
+      this.storage.deleteWorkArtifacts(w.awemeId);
+    }
+    if (deleteFiles) {
+      const keptHist = this.historyRecords.filter((r: DownloadHistoryRecord) => !idSet.has(r.awemeId));
+      this.historyRecords = keptHist;
+      this.storage.saveHistory(keptHist);
+    }
+    this.refreshStorageSummary();
+    this.showToast(
+      'success',
+      deleteFiles
+        ? `已移除 ${ids.length} 项并清理 ${filesDeleted} 个缓存文件`
+        : `已从画廊移除 ${ids.length} 项`
+    );
+  }
+
+  // ---------------------------------------------------------------- Direct System Share (Zero Storage Waste)
+
+  private async handleShareWorkAssets(
+    context: common.UIAbilityContext,
+    work: AwemeWork,
+    indices: number[]
+  ): Promise<void> {
+    if (this.busySharing) {
+      return;
+    }
+    this.storage.hydrateWorkDetail(work);
+    this.busySharing = true;
+    try {
+      let outcome = await this.shareService.shareWorkAssets(
+        context,
+        work,
+        indices,
+        this.storage.getDownloadsRoot(),
+        this.preferences.autoCacheLocal,
+        this.cacheDir
+      );
+      if (!outcome.ok && !work.downloaded) {
+        const refreshed = await this.handleRefreshWork(work);
+        if (refreshed) {
+          outcome = await this.shareService.shareWorkAssets(
+            context,
+            refreshed,
+            indices,
+            this.storage.getDownloadsRoot(),
+            this.preferences.autoCacheLocal,
+            this.cacheDir
+          );
+        }
+      }
+      if (outcome.ok) {
+        if (this.preferences.autoCacheLocal && work.downloaded) {
+          this.refreshWorkReference(work);
+        }
+      } else {
+        this.showToast('error', outcome.errorMsg || '分享失败');
+      }
+    } finally {
+      this.busySharing = false;
+    }
+  }
+
+  private async handleShareWorksBatch(
+    context: common.UIAbilityContext,
+    targets: AwemeWork[]
+  ): Promise<void> {
+    if (this.busySharing || targets.length === 0) {
+      return;
+    }
+    this.busySharing = true;
+    try {
+      const hydrated: AwemeWork[] = [];
+      for (let i = 0; i < targets.length; i++) {
+        hydrated.push(this.storage.hydrateWorkDetail(targets[i]));
+      }
+      const outcome = await this.shareService.shareWorksBatch(
+        context,
+        hydrated,
+        this.storage.getDownloadsRoot(),
+        this.preferences.autoCacheLocal,
+        this.cacheDir
+      );
+      if (!outcome.ok) {
+        this.showToast('error', outcome.errorMsg || '批量分享失败');
+      }
+    } finally {
+      this.busySharing = false;
+    }
+  }
+
+  private async handleShareCommentImages(
+    context: common.UIAbilityContext,
+    keys: string[]
+  ): Promise<void> {
+    if (this.busySharing || keys.length === 0) {
+      return;
+    }
+    const picks: CommentImageItem[] = [];
+    for (let i = 0; i < this.commentImages.length; i++) {
+      if (keys.indexOf(this.commentImages[i].key) >= 0) {
+        picks.push(this.commentImages[i]);
+      }
+    }
+    if (picks.length === 0) {
+      return;
+    }
+    this.busySharing = true;
+    try {
+      const outcome = await this.shareService.shareCommentImages(context, picks, this.cacheDir);
+      if (!outcome.ok) {
+        this.showToast('error', outcome.errorMsg || '分享评论图片失败');
+      }
+    } finally {
+      this.busySharing = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- Viewer, Covers & Background Cache
+
   private openViewerForWork(w: AwemeWork): void {
     const full = this.storage.hydrateWorkDetail(w);
     this.viewerWork = full;
     if (!full.downloaded && this.preferences.autoCacheLocal) {
-      // Give the viewer full bandwidth for instant first frame, then cache locally in background.
       setTimeout(() => {
         if (!full.downloaded) {
           this.enqueueBackgroundCache([full], false);
@@ -553,7 +919,6 @@ struct Index {
         if (!w || !w.awemeId || w.localCoverPath) {
           continue;
         }
-        // For gallery works, hydrate briefly so local cover uses clean slide #0 instead of black-barred video.cover
         if (w.mediaType === 'gallery' && !w.detailLoaded) {
           this.storage.hydrateWorkDetail(w);
         }
@@ -597,10 +962,6 @@ struct Index {
     return n;
   }
 
-  /**
-   * Silently caches works to local sandbox in the background so every favorited work in
-   * the gallery lives permanently on-device with zero link expiration.
-   */
   private enqueueBackgroundCache(targets: AwemeWork[], notifySummary: boolean): void {
     let added = 0;
     for (let i = 0; i < targets.length; i++) {
@@ -662,6 +1023,7 @@ struct Index {
           failCount += 1;
         }
       }
+      this.refreshStorageSummary();
       if (notifySummary && (okCount > 0 || failCount > 0)) {
         this.showToast(
           failCount > 0 ? 'warning' : 'success',
@@ -688,6 +1050,8 @@ struct Index {
     this.showToast('info', `开始后台离线缓存 ${targets.length} 个作品…`);
     this.enqueueBackgroundCache(targets, true);
   }
+
+  // ---------------------------------------------------------------- Parsing & Downloading
 
   private findRecentWork(awemeId: string): AwemeWork | null {
     for (let i = 0; i < this.works.length; i++) {
@@ -760,8 +1124,6 @@ struct Index {
     let finished = 0;
     let nextIdx = 0;
 
-    // Up to 3 links in flight; each finished work is inserted into the gallery immediately
-    // instead of waiting for the whole batch.
     const worker = async (): Promise<void> => {
       while (nextIdx < urls.length) {
         const myIdx = nextIdx;
@@ -801,7 +1163,6 @@ struct Index {
         if (autoDownload) {
           await this.handleBatchDownload(parsedWorks);
         } else if (this.preferences.autoCacheLocal) {
-          // Local-first gallery: silently cache parsed media to device storage so links never expire.
           this.enqueueBackgroundCache(parsedWorks, false);
         }
       } else {
@@ -815,10 +1176,6 @@ struct Index {
     }
   }
 
-  /**
-   * Re-fetches fresh CDN URLs for an existing gallery work (Douyin video links expire after ~2h)
-   * while preserving downloaded files and saved-to-gallery marks.
-   */
   private async handleRefreshWork(work: AwemeWork): Promise<AwemeWork | null> {
     if (!work || !work.awemeId) {
       return null;
@@ -896,6 +1253,7 @@ struct Index {
       if (ok) {
         this.refreshWorkReference(work);
         this.historyRecords = this.storage.upsertHistoryFromWork(work);
+        this.refreshStorageSummary();
         this.showToast('success', `已缓存：${work.title}`);
       } else {
         this.showToast('error', '下载失败（请检查网络或 Cookie 是否有效）');
@@ -993,7 +1351,6 @@ struct Index {
         this.storage.getDownloadsRoot()
       );
       if (res.saved === 0 && res.failed > 0) {
-        // Retry once after refreshing expired CDN URLs (e.g. saving a video parsed days ago)
         const refreshed = await this.handleRefreshWork(work);
         if (refreshed) {
           res = await this.downloader.saveSelectedWorkAssetsToSystemGallery(
@@ -1008,6 +1365,7 @@ struct Index {
         work.downloaded = true;
         this.refreshWorkReference(work);
         this.historyRecords = this.storage.upsertHistoryFromWork(work);
+        this.refreshStorageSummary();
         this.gallerySaveTick += 1;
         const videoNote = res.savedAsVideo > 0 ? '（超10秒实况已按完整视频保存）' : '';
         this.showToast(
@@ -1021,6 +1379,8 @@ struct Index {
       this.viewerBusyGallery = false;
     }
   }
+
+  // ---------------------------------------------------------------- Author Profile
 
   private async handleOpenAuthorProfile(secUid: string, name: string, avatar: string): Promise<void> {
     if (!secUid) {
@@ -1093,64 +1453,168 @@ struct Index {
     }
   }
 
-  private openCommentsForAweme(awemeId: string): void {
-    this.viewerWork = null;
-    this.authorSheetVisible = false;
-    if (this.galleryFeedMode) {
-      this.setGalleryFeedMode(false);
-    }
-    this.commentTargetId = awemeId;
-    this.tabsController.changeIndex(1);
-    this.currentTabIndex = 1;
-    const cached = this.commentsCache.get(awemeId);
-    if (cached && cached.comments.length > 0) {
-      this.commentsList = cached.comments;
-      this.commentImages = cached.images;
-      this.commentVoiceCount = cached.voiceCount;
-      this.commentsWarning = cached.warning;
-      return;
-    }
-    void this.handleLoadComments(awemeId);
+  // ---------------------------------------------------------------- Anti-Ban Shared Comments (Roam Drawer + Comments Tab)
+
+  private applyCommentsResult(res: CommentsLoadResult): void {
+    this.commentsList = res.comments;
+    this.commentImages = res.images;
+    this.commentVoiceCount = res.voiceCount;
+    this.commentsWarning = res.warning;
+    this.commentsNextCursor = res.nextCursor;
+    this.commentsHasMore = res.hasMore;
+    this.commentsRateLimited = res.rateLimited;
   }
 
-  private async handleLoadComments(targetRaw: string): Promise<void> {
-    this.commentsLoading = true;
-    this.commentsWarning = '';
-    try {
-      let cleanId = targetRaw.trim();
-      if (cleanId.indexOf('http') >= 0 || cleanId.indexOf('douyin.com') >= 0) {
-        const urls = extractUrlsFromText(cleanId);
-        const first = urls.length > 0 ? urls[0] : cleanId;
-        const resolved = isShortUrl(first) ? await resolveShortUrl(first) : first;
-        const parsed = parseDouyinUrl(first, resolved);
-        if (parsed.awemeId) {
-          cleanId = parsed.awemeId;
-        }
+  private openFullCommentsTabForAweme(awemeId: string): void {
+    this.viewerWork = null;
+    this.authorSheetVisible = false;
+    this.roamVisible = false;
+    this.roamCommentDrawerOpen = false;
+    this.switchToTab(TAB_COMMENTS);
+    void this.handleLoadComments(awemeId, false);
+  }
+
+  private async handleLoadComments(targetRaw: string, forceRefresh: boolean): Promise<void> {
+    if (!this.bridgeMounted) {
+      this.bridgeMounted = true;
+    }
+    let cleanId = targetRaw.trim();
+    if (cleanId.indexOf('http') >= 0 || cleanId.indexOf('douyin.com') >= 0) {
+      const urls = extractUrlsFromText(cleanId);
+      const first = urls.length > 0 ? urls[0] : cleanId;
+      const resolved = isShortUrl(first) ? await resolveShortUrl(first) : first;
+      const parsed = parseDouyinUrl(first, resolved);
+      if (parsed.awemeId) {
+        cleanId = parsed.awemeId;
       }
-      if (!cleanId) {
-        this.showToast('warning', '请输入有效的作品 ID 或链接');
+    }
+    if (!cleanId) {
+      this.showToast('warning', '请输入有效的作品 ID 或链接');
+      return;
+    }
+
+    this.commentTargetId = cleanId;
+    if (!forceRefresh) {
+      // 1) In-memory cache hit (0 network requests!)
+      const mem = this.commentsCache.get(cleanId);
+      if (mem && mem.comments.length > 0) {
+        this.applyCommentsResult(mem);
         return;
       }
+      // 2) Persistent disk cache hit (0 network requests!)
+      const disk = this.storage.loadCachedComments(cleanId);
+      if (disk && disk.comments.length > 0) {
+        this.commentsCache.set(cleanId, disk);
+        this.applyCommentsResult(disk);
+        return;
+      }
+    }
 
-      this.commentTargetId = cleanId;
-      const res = await this.bridge.getAwemeComments(cleanId, false, 100);
-      this.commentsList = res.comments;
-      this.commentImages = res.images;
-      this.commentVoiceCount = res.voiceCount;
-      this.commentsWarning = res.warning;
-      this.commentsCache.set(cleanId, res);
+    // Clear stale comments when switching to a brand new uncached work
+    if (!forceRefresh) {
+      this.commentsList = [];
+      this.commentImages = [];
+      this.commentVoiceCount = 0;
+      this.commentsHasMore = false;
+      this.commentsNextCursor = 0;
+    }
+    this.commentsLoading = true;
+    this.commentsWarning = '';
+    this.commentsRateLimited = false;
+    try {
+      const res = await this.bridge.getAwemeCommentsPage(cleanId, 0, 20);
+      if (this.commentTargetId !== cleanId) {
+        return;
+      }
+      this.applyCommentsResult(res);
+      if (res.comments.length > 0) {
+        this.commentsCache.set(cleanId, res);
+        this.storage.saveCachedComments(res);
+      }
       if (res.warning) {
-        this.showToast('warning', `已加载 ${res.comments.length} 条评论（${res.warning}）`);
-      } else {
-        this.showToast(
-          'success',
-          `共 ${res.comments.length} 条评论 · ${res.images.length} 图${res.voiceCount > 0 ? ` · ${res.voiceCount} 语音` : ''}`
-        );
+        this.showToast('warning', res.warning);
       }
     } catch (err) {
       this.showToast('error', `评论加载失败：${String(err)}`);
     } finally {
       this.commentsLoading = false;
+    }
+  }
+
+  private async handleLoadMoreComments(): Promise<void> {
+    if (
+      this.commentsLoading ||
+      this.commentsLoadingMore ||
+      !this.commentsHasMore ||
+      !this.commentTargetId
+    ) {
+      return;
+    }
+    const targetId = this.commentTargetId;
+    this.commentsLoadingMore = true;
+    this.commentsRateLimited = false;
+    try {
+      const page = await this.bridge.getAwemeCommentsPage(targetId, this.commentsNextCursor, 20);
+      if (this.commentTargetId !== targetId) {
+        return;
+      }
+      if (page.rateLimited) {
+        this.commentsRateLimited = true;
+        this.commentsWarning = page.warning;
+        return;
+      }
+      if (page.warning) {
+        this.commentsWarning = page.warning;
+      }
+
+      const seenCids = new Set<string>();
+      for (let i = 0; i < this.commentsList.length; i++) {
+        seenCids.add(this.commentsList[i].cid);
+      }
+      const mergedComments = this.commentsList.slice();
+      for (let i = 0; i < page.comments.length; i++) {
+        const c = page.comments[i];
+        if (!seenCids.has(c.cid)) {
+          seenCids.add(c.cid);
+          mergedComments.push(c);
+        }
+      }
+
+      const seenImgKeys = new Set<string>();
+      for (let i = 0; i < this.commentImages.length; i++) {
+        seenImgKeys.add(this.commentImages[i].key);
+      }
+      const mergedImgs = this.commentImages.slice();
+      for (let i = 0; i < page.images.length; i++) {
+        if (!seenImgKeys.has(page.images[i].key)) {
+          seenImgKeys.add(page.images[i].key);
+          mergedImgs.push(page.images[i]);
+        }
+      }
+
+      const nextVoices = this.commentVoiceCount + page.voiceCount;
+      this.commentsList = mergedComments;
+      this.commentImages = mergedImgs;
+      this.commentVoiceCount = nextVoices;
+      this.commentsNextCursor = page.nextCursor;
+      this.commentsHasMore = page.hasMore;
+
+      const updatedCache = new CommentsLoadResult();
+      updatedCache.awemeId = targetId;
+      updatedCache.comments = mergedComments;
+      updatedCache.images = mergedImgs;
+      updatedCache.voiceCount = nextVoices;
+      updatedCache.nextCursor = page.nextCursor;
+      updatedCache.hasMore = page.hasMore;
+      updatedCache.complete = !page.hasMore;
+      updatedCache.warning = this.commentsWarning;
+      updatedCache.cachedAt = Date.now();
+      this.commentsCache.set(targetId, updatedCache);
+      this.storage.saveCachedComments(updatedCache);
+    } catch (err) {
+      this.showToast('error', `加载更多评论失败：${String(err)}`);
+    } finally {
+      this.commentsLoadingMore = false;
     }
   }
 
@@ -1234,6 +1698,7 @@ struct Index {
         cached.comments = this.commentsList;
         cached.images = this.commentImages;
         cached.voiceCount = this.commentVoiceCount;
+        this.storage.saveCachedComments(cached);
       }
     } catch (err) {
       this.showToast('error', `加载回复失败：${String(err)}`);
@@ -1242,35 +1707,26 @@ struct Index {
     }
   }
 
-  private async handleDownloadCommentImages(keys: string[]): Promise<CommentImageItem[]> {
-    const selected: CommentImageItem[] = [];
-    for (let i = 0; i < this.commentImages.length; i++) {
-      if (keys.indexOf(this.commentImages[i].key) >= 0) {
-        selected.push(this.commentImages[i]);
-      }
-    }
-    if (selected.length === 0) {
-      return [];
-    }
-    const count = await this.downloader.downloadCommentImagesToSandbox(
-      this.commentTargetId || 'comments',
-      selected,
-      this.storage.getDownloadsRoot()
-    );
-    this.showToast('success', `评论图片已缓存 ${count}/${selected.length} 项到沙箱`);
-    return selected;
-  }
-
   private async handleSaveCommentImagesToGallery(
     context: common.UIAbilityContext,
     keys: string[]
   ): Promise<void> {
     this.commentBusyGallery = true;
     try {
-      const selected = await this.handleDownloadCommentImages(keys);
+      const selected: CommentImageItem[] = [];
+      for (let i = 0; i < this.commentImages.length; i++) {
+        if (keys.indexOf(this.commentImages[i].key) >= 0) {
+          selected.push(this.commentImages[i]);
+        }
+      }
       if (selected.length === 0) {
         return;
       }
+      await this.downloader.downloadCommentImagesToSandbox(
+        this.commentTargetId || 'comments',
+        selected,
+        this.storage.getDownloadsRoot()
+      );
       const res = await this.downloader.saveCommentImagesToSystemGallery(context, selected);
       if (res.saved > 0) {
         this.commentImages = this.commentImages.slice();
@@ -1287,6 +1743,8 @@ struct Index {
       this.commentBusyGallery = false;
     }
   }
+
+  // ---------------------------------------------------------------- Storage / History Cleanup
 
   private workFromHistoryRecord(record: DownloadHistoryRecord): AwemeWork {
     for (let i = 0; i < this.works.length; i++) {
@@ -1325,8 +1783,7 @@ struct Index {
         const p = record.localFiles[i];
         const lower = p.toLowerCase();
         if (lower.endsWith('.mp4')) {
-          const stem = p.slice(0, p.length - 4);
-          videosByStem.set(stem, p);
+          videosByStem.set(p.slice(0, p.length - 4), p);
         } else if (
           lower.endsWith('.jpg') ||
           lower.endsWith('.jpeg') ||
@@ -1357,10 +1814,11 @@ struct Index {
 
   private handleDeleteHistoryRecords(ids: string[], deleteFiles: boolean): void {
     let filesRemoved = 0;
+    const idSet = new Set<string>(ids);
     const kept: DownloadHistoryRecord[] = [];
     for (let i = 0; i < this.historyRecords.length; i++) {
       const rec = this.historyRecords[i];
-      if (ids.indexOf(rec.awemeId) >= 0) {
+      if (idSet.has(rec.awemeId)) {
         if (deleteFiles) {
           const toDelete = rec.localFiles.slice();
           if (rec.localMusicPath) {
@@ -1372,17 +1830,26 @@ struct Index {
         kept.push(rec);
       }
     }
+    if (deleteFiles) {
+      for (let i = 0; i < this.works.length; i++) {
+        if (idSet.has(this.works[i].awemeId)) {
+          this.works[i].downloaded = false;
+        }
+      }
+      this.works = this.works.slice();
+      this.storage.saveWorkspaceWorks(this.works);
+    }
     this.historyRecords = kept;
     this.storage.saveHistory(kept);
+    this.refreshStorageSummary();
     this.showToast(
       'success',
       deleteFiles
-        ? `已删除 ${ids.length} 条记录，清理 ${filesRemoved} 个源文件`
+        ? `已清理 ${ids.length} 项记录与 ${filesRemoved} 个缓存文件`
         : `已移除 ${ids.length} 条记录`
     );
   }
 
-  /** Forget every remembered "已存入相册" mark (works + history). Files in the gallery are untouched. */
   private handleClearSavedMarks(): void {
     let cleared = 0;
     const next: AwemeWork[] = [];
@@ -1409,17 +1876,11 @@ struct Index {
     this.showToast('success', cleared > 0 ? `已清除 ${cleared} 个作品的入库标记` : '已清除入库标记');
   }
 
-  private toastBg(): string {
-    if (this.toastKind === 'success') {
-      return '#065F46';
-    }
-    if (this.toastKind === 'error') {
-      return '#991B1B';
-    }
-    if (this.toastKind === 'warning') {
-      return '#92400E';
-    }
-    return '#1F2937';
+  private handleClearCommentsCache(): void {
+    const removed = this.storage.clearCommentsCache();
+    this.commentsCache.clear();
+    this.refreshStorageSummary();
+    this.showToast('success', removed > 0 ? `已清理 ${removed} 份评论磁盘缓存` : '评论缓存已清空');
   }
 
   private buildBottomTabStyle(
@@ -1441,147 +1902,224 @@ struct Index {
     });
   }
 
+  @Builder
+  tagSheetBuilder() {
+    TagManagerSheet({
+      tags: this.tags,
+      favoriteColors: this.preferences.favoriteTagColors,
+      targetWork: this.tagSheetWork,
+      batchCount: this.tagSheetBatchIds.length,
+      onClose: () => {
+        this.tagSheetOpen = false;
+      },
+      onCreateOrUpdateTag: (t: GalleryTag) => {
+        this.handleCreateOrUpdateTag(t);
+      },
+      onDeleteTag: (id: string) => {
+        this.handleDeleteTag(id);
+      },
+      onToggleWorkTag: (workId: string, tagId: string) => {
+        this.handleToggleWorkTag(workId, tagId);
+      },
+      onApplyBatchTags: (tagIds: string[]) => {
+        this.handleApplyBatchTags(tagIds);
+      },
+      onFavoriteColorsChange: (colors: string[]) => {
+        const next = new AppPreferences();
+        next.downloadGalleryMusic = this.preferences.downloadGalleryMusic;
+        next.includeCommentReplies = this.preferences.includeCommentReplies;
+        next.creatorMaxItems = this.preferences.creatorMaxItems;
+        next.autoDownloadAfterParse = this.preferences.autoDownloadAfterParse;
+        next.themeMode = this.preferences.themeMode;
+        next.autoParseOnPaste = this.preferences.autoParseOnPaste;
+        next.viewerTheme = this.preferences.viewerTheme;
+        next.liveAutoLoop = this.preferences.liveAutoLoop;
+        next.autoOpenAfterSingleParse = this.preferences.autoOpenAfterSingleParse;
+        next.autoCacheLocal = this.preferences.autoCacheLocal;
+        next.paperGlow = this.preferences.paperGlow;
+        next.galleryTheme = this.preferences.galleryTheme;
+        next.motionStyle = this.preferences.motionStyle;
+        next.galleryCompactGrid = this.preferences.galleryCompactGrid;
+        next.favoriteTagColors = colors.slice(0, 12);
+        next.hapticFeedback = this.preferences.hapticFeedback;
+        this.preferences = next;
+        this.storage.savePreferences(next);
+      },
+    })
+  }
+
+  @Builder
+  storageSheetBuilder() {
+    StorageManageSheet({
+      summary: this.storageSummary,
+      records: this.historyRecords,
+      uncachedWorkCount: this.countUncachedWorks(),
+      backgroundCaching: this.backgroundCaching,
+      onClose: () => {
+        this.storageSheetOpen = false;
+      },
+      onRefresh: () => {
+        this.historyRecords = this.storage.loadHistory(true);
+        this.refreshStorageSummary();
+        this.showToast('info', '本地存储统计已刷新');
+      },
+      onOpenViewer: (rec: DownloadHistoryRecord) => {
+        this.viewerWork = this.workFromHistoryRecord(rec);
+      },
+      onDeleteRecords: (ids: string[], delFiles: boolean) => {
+        this.handleDeleteHistoryRecords(ids, delFiles);
+      },
+      onClearCommentsCache: () => {
+        this.handleClearCommentsCache();
+      },
+      onCacheAllOffline: () => {
+        this.handleCacheAllOffline();
+      },
+    })
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // Persistent ArkWeb JS Signature & Captcha Bridge (promoted visibly only on captcha).
-      // Mounted right after the splash reveal so Web engine init never blocks the first frame.
+      // Persistent Hidden ArkWeb JS Signature & Captcha Bridge
       if (this.bridgeMounted) {
-      Column() {
-        if (this.captchaOverlayVisible) {
-          Row({ space: 10 }) {
-            Column({ space: 2 }) {
-              Text('抖音安全验证')
-                .fontSize(16)
-                .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.text_primary'))
-              Text('完成下方验证后自动继续解析')
-                .fontSize(12)
+        Column() {
+          if (this.captchaOverlayVisible) {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text('抖音安全验证')
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.text_primary'))
+                Text('完成下方验证后自动继续解析')
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Button('取消')
+                .height(34)
+                .fontSize(13)
                 .fontColor($r('app.color.text_secondary'))
+                .backgroundColor($r('app.color.pill_bg'))
+                .borderRadius(17)
+                .padding({ left: 16, right: 16 })
+                .onClick(() => {
+                  this.bridge.cancelActiveCaptcha();
+                })
             }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Button('取消')
-              .height(34)
-              .fontSize(13)
-              .fontColor($r('app.color.text_secondary'))
-              .backgroundColor($r('app.color.pill_bg'))
-              .borderRadius(17)
-              .padding({ left: 16, right: 16 })
-              .onClick(() => {
-                this.bridge.cancelActiveCaptcha();
-              })
+            .width('100%')
+            .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 10 })
+            .backgroundColor($r('app.color.card_bg'))
+            .border({ width: { bottom: 0.5 }, color: $r('app.color.divider') })
           }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 10 })
-          .backgroundColor($r('app.color.card_bg'))
-          .border({ width: { bottom: 0.5 }, color: $r('app.color.divider') })
-        }
 
-        Web({ src: 'about:blank', controller: this.bridge.webController })
-          .width('100%')
-          .layoutWeight(1)
-          .enabled(this.captchaOverlayVisible)
-          .hitTestBehavior(this.captchaOverlayVisible ? HitTestMode.Default : HitTestMode.None)
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
-          .fileAccess(false)
-          .allowDrop(null)
-          .mixedMode(MixedMode.All)
-          .mediaPlayGestureAccess(true)
-          .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
-            try {
-              const reqUrl = event && event.data ? event.data.getRequestUrl() : '';
-              if (reqUrl && (reqUrl.startsWith('file://') || reqUrl.startsWith('data:'))) {
-                hilog.warn(0x0000, 'DouyinBridge', 'blocked non-web navigation: %{public}s', reqUrl.slice(0, 120));
-                return true;
+          Web({ src: 'about:blank', controller: this.bridge.webController })
+            .width('100%')
+            .layoutWeight(1)
+            .enabled(this.captchaOverlayVisible)
+            .hitTestBehavior(this.captchaOverlayVisible ? HitTestMode.Default : HitTestMode.None)
+            .javaScriptAccess(true)
+            .domStorageAccess(true)
+            .fileAccess(false)
+            .allowDrop(null)
+            .mixedMode(MixedMode.All)
+            .mediaPlayGestureAccess(true)
+            .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+              try {
+                const reqUrl = event && event.data ? event.data.getRequestUrl() : '';
+                if (reqUrl && (reqUrl.startsWith('file://') || reqUrl.startsWith('data:'))) {
+                  return true;
+                }
+              } catch {
+                // ignore
               }
-            } catch {
-              // ignore
-            }
-            return false;
-          })
-          .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null => {
-            // Stop the hidden /jingxuan feed from downloading background video streams (saves bandwidth, CPU & battery)
-            if (this.captchaOverlayVisible) {
+              return false;
+            })
+            .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null => {
+              if (this.captchaOverlayVisible) {
+                return null;
+              }
+              try {
+                const reqUrl = event && event.request ? event.request.getRequestUrl().toLowerCase() : '';
+                if (
+                  reqUrl.indexOf('douyinvod.com') >= 0 ||
+                  reqUrl.indexOf('bytevcloud.com') >= 0 ||
+                  reqUrl.indexOf('.mp4') >= 0 ||
+                  reqUrl.indexOf('.m4s') >= 0 ||
+                  reqUrl.indexOf('.flv') >= 0
+                ) {
+                  const blocked = new WebResourceResponse();
+                  blocked.setResponseData('');
+                  blocked.setResponseEncoding('utf-8');
+                  blocked.setResponseMimeType('text/plain');
+                  blocked.setResponseCode(204);
+                  blocked.setReasonMessage('Blocked');
+                  blocked.setResponseIsReady(true);
+                  return blocked;
+                }
+              } catch {
+                // ignore
+              }
               return null;
-            }
-            try {
-              const reqUrl = event && event.request ? event.request.getRequestUrl().toLowerCase() : '';
-              if (
-                reqUrl.indexOf('douyinvod.com') >= 0 ||
-                reqUrl.indexOf('bytevcloud.com') >= 0 ||
-                reqUrl.indexOf('.mp4') >= 0 ||
-                reqUrl.indexOf('.m4s') >= 0 ||
-                reqUrl.indexOf('.flv') >= 0
-              ) {
-                const blocked = new WebResourceResponse();
-                blocked.setResponseData('');
-                blocked.setResponseEncoding('utf-8');
-                blocked.setResponseMimeType('text/plain');
-                blocked.setResponseCode(204);
-                blocked.setReasonMessage('Blocked');
-                blocked.setResponseIsReady(true);
-                return blocked;
+            })
+            .javaScriptProxy({
+              object: this.bridge.jsProxyTarget,
+              name: '__dyNativeBridge',
+              methodList: ['onFetchStage', 'onFetchReady', 'onCaptchaState', 'onFetchChunk'],
+              controller: this.bridge.webController,
+            })
+            .onControllerAttached(() => {
+              this.bridge.onControllerAttached(this.storage.loadSavedCookies());
+            })
+            .onPageBegin((event: OnPageBeginEvent) => {
+              if (event && event.url) {
+                this.bridge.onPageStarted(event.url);
               }
-            } catch {
-              // ignore
-            }
-            return null;
-          })
-          .javaScriptProxy({
-            object: this.bridge.jsProxyTarget,
-            name: '__dyNativeBridge',
-            methodList: ['onFetchStage', 'onFetchReady', 'onCaptchaState', 'onFetchChunk'],
-            controller: this.bridge.webController,
-          })
-          .onControllerAttached(() => {
-            this.bridge.onControllerAttached(this.storage.loadSavedCookies());
-          })
-          .onPageBegin((event: OnPageBeginEvent) => {
-            if (event && event.url) {
-              this.bridge.onPageStarted(event.url);
-            }
-          })
-          .onPageEnd((event: OnPageEndEvent) => {
-            if (event && event.url) {
-              this.bridge.onPageFinished(event.url);
-            }
-          })
-          .onConsole((event: OnConsoleEvent): boolean => {
-            if (event && event.message) {
-              this.bridge.logWebConsole(
-                Number(event.message.getMessageLevel()),
-                event.message.getMessage()
-              );
-            }
-            return false;
-          })
-      }
-      .width('100%')
-      .height('100%')
-      .backgroundColor(this.captchaOverlayVisible ? $r('app.color.card_bg') : Color.Transparent)
-      .opacity(this.captchaOverlayVisible ? 1 : 0)
-      .zIndex(this.captchaOverlayVisible ? 95 : 0)
-      .enabled(this.captchaOverlayVisible)
-      .hitTestBehavior(this.captchaOverlayVisible ? HitTestMode.Default : HitTestMode.None)
+            })
+            .onPageEnd((event: OnPageEndEvent) => {
+              if (event && event.url) {
+                this.bridge.onPageFinished(event.url);
+              }
+            })
+            .onConsole((event: OnConsoleEvent): boolean => {
+              if (event && event.message) {
+                this.bridge.logWebConsole(
+                  Number(event.message.getMessageLevel()),
+                  event.message.getMessage()
+                );
+              }
+              return false;
+            })
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.captchaOverlayVisible ? $r('app.color.card_bg') : Color.Transparent)
+        .opacity(this.captchaOverlayVisible ? 1 : 0)
+        .zIndex(this.captchaOverlayVisible ? 95 : 0)
+        .enabled(this.captchaOverlayVisible)
+        .hitTestBehavior(this.captchaOverlayVisible ? HitTestMode.Default : HitTestMode.None)
       }
 
-      // Optional "棉纸暖白 (Paper)" static radial glow backdrop (0% idle CPU; hidden in Douyin feed)
-      if (this.paperTheme && !this.galleryFeedMode) {
+      // Gallery Ambient Light Backdrop (6 curated native GPU styles)
+      if (this.paperTheme) {
         PaperAmbientBackdrop()
           .zIndex(0)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 280, curve: Curve.EaseInOut }))
+          .transition(TransitionEffect.OPACITY.animation({ duration: 260, curve: Curve.EaseInOut }))
       }
 
-      // Main 4-Tab Workspace with official HarmonyOS 沉浸光感 floating bar
+      // Clean 3-Tab Workspace: 画廊 · 评论 · 设置 (漫游 is a full-screen zIndex(30) overlay layer)
       HdsTabs({ controller: this.tabsController }) {
+        // Tab 0: 画廊
         TabContent() {
           ParseView({
             works: $works,
+            tags: this.tags,
+            compactGrid: this.preferences.galleryCompactGrid,
             parsing: this.parsing,
             statusMessage: this.parseStatusMsg,
             downloadingId: this.downloadingId,
+            busySharing: this.busySharing,
             accountStatus: this.accountStatus,
             parseSuccessTick: this.parseSuccessTick,
             autoParseOnPaste: this.preferences.autoParseOnPaste,
@@ -1593,35 +2131,72 @@ struct Index {
             onOpenViewer: (w: AwemeWork) => {
               this.openViewerForWork(w);
             },
+            onOpenRoam: () => {
+              this.openRoamOverlay('');
+            },
+            onJumpToRoam: (w: AwemeWork) => {
+              this.openRoamOverlay(w.awemeId);
+            },
             onDownloadWork: (w: AwemeWork) => {
               void this.handleDownloadWork(w);
             },
+            onShareWork: (ctx: common.UIAbilityContext, w: AwemeWork) => {
+              void this.handleShareWorkAssets(ctx, w, []);
+            },
+            onShareBatchWorks: (ctx: common.UIAbilityContext, list: AwemeWork[]) => {
+              void this.handleShareWorksBatch(ctx, list);
+            },
+            onToggleFavorite: (w: AwemeWork) => {
+              this.handleSetWorkFavorite(w, !w.favorited);
+              this.showToast('success', w.favorited ? '已加入收藏' : '已取消收藏');
+            },
+            onOpenTagForWork: (w: AwemeWork) => {
+              this.openTagSheetForWork(w);
+            },
+            onOpenTagForBatch: (ids: string[]) => {
+              this.openTagSheetForBatch(ids);
+            },
+            onOpenTagManager: () => {
+              this.openTagManager();
+            },
+            onToggleCompactGrid: () => {
+              const next = new AppPreferences();
+              next.downloadGalleryMusic = this.preferences.downloadGalleryMusic;
+              next.includeCommentReplies = this.preferences.includeCommentReplies;
+              next.creatorMaxItems = this.preferences.creatorMaxItems;
+              next.autoDownloadAfterParse = this.preferences.autoDownloadAfterParse;
+              next.themeMode = this.preferences.themeMode;
+              next.autoParseOnPaste = this.preferences.autoParseOnPaste;
+              next.viewerTheme = this.preferences.viewerTheme;
+              next.liveAutoLoop = this.preferences.liveAutoLoop;
+              next.autoOpenAfterSingleParse = this.preferences.autoOpenAfterSingleParse;
+              next.autoCacheLocal = this.preferences.autoCacheLocal;
+              next.paperGlow = this.preferences.paperGlow;
+              next.galleryTheme = this.preferences.galleryTheme;
+              next.motionStyle = this.preferences.motionStyle;
+              next.galleryCompactGrid = !this.preferences.galleryCompactGrid;
+              next.favoriteTagColors = this.preferences.favoriteTagColors.slice();
+              next.hapticFeedback = this.preferences.hapticFeedback;
+              this.preferences = next;
+              this.storage.savePreferences(next);
+            },
             onOpenComments: (w: AwemeWork) => {
-              this.openCommentsForAweme(w.awemeId);
+              this.openFullCommentsTabForAweme(w.awemeId);
             },
             onOpenAuthor: (w: AwemeWork) => {
               void this.handleOpenAuthorProfile(w.authorSecUid, w.authorName, w.authorAvatarUrl);
             },
-            onRemoveWork: (id: string) => {
-              this.works = this.works.filter((item: AwemeWork) => item.awemeId !== id);
-              this.storage.saveWorkspaceWorks(this.works);
-              this.storage.deleteWorkArtifacts(id);
+            onRemoveWork: (id: string, delFiles: boolean) => {
+              this.handleRemoveWorks([id], delFiles);
             },
             onBatchDownload: (list: AwemeWork[]) => {
               void this.handleBatchDownload(list);
             },
-            onClearWorkspace: () => {
-              this.works = [];
-              this.storage.saveWorkspaceWorks([]);
+            onBatchRemove: (ids: string[], delFiles: boolean) => {
+              this.handleRemoveWorks(ids, delFiles);
             },
             onOpenSettings: () => {
-              this.tabsController.changeIndex(3);
-              this.currentTabIndex = 3;
-            },
-            onEnterFeedMode: (filterIdx: number, sortMode: WorkSortMode) => {
-              this.galleryFeedFilterIdx = filterIdx;
-              this.galleryFeedSortMode = sortMode;
-              this.setGalleryFeedMode(true);
+              this.switchToTab(TAB_SETTINGS);
             },
             onShowToast: (kind: ToastKind, msg: string) => {
               this.showToast(kind, msg);
@@ -1634,33 +2209,42 @@ struct Index {
           $r('sys.symbol.picture_fill')
         ))
 
+        // Tab 1: 评论 (Anti-Ban Guarded Comments & Image Explorer)
         TabContent() {
           CommentsView({
+            galleryWorks: this.works,
             targetAwemeId: this.commentTargetId,
             comments: this.commentsList,
             images: this.commentImages,
             voiceCount: this.commentVoiceCount,
             loading: this.commentsLoading,
+            loadingMore: this.commentsLoadingMore,
+            hasMore: this.commentsHasMore,
+            rateLimited: this.commentsRateLimited,
             loadingReplyCid: this.loadingReplyCid,
             warningMsg: this.commentsWarning,
             busySavingImages: this.commentBusyGallery,
+            busySharing: this.busySharing,
             savedUpdateTick: this.gallerySaveTick,
             previewImage: $commentPreviewImage,
             listScroller: this.commentsListScroller,
             onTargetChange: (val: string) => {
               this.commentTargetId = val;
             },
-            onLoadComments: (target: string) => {
-              void this.handleLoadComments(target);
+            onLoadComments: (target: string, forceRefresh: boolean) => {
+              void this.handleLoadComments(target, forceRefresh);
+            },
+            onLoadMoreComments: () => {
+              void this.handleLoadMoreComments();
             },
             onToggleOrLoadReplies: (cid: string, loadMore: boolean) => {
               void this.handleLoadCommentReplies(cid, loadMore);
             },
-            onDownloadSelectedImages: (keys: string[]) => {
-              void this.handleDownloadCommentImages(keys);
-            },
             onSaveSelectedToGallery: (ctx: common.UIAbilityContext, keys: string[]) => {
               void this.handleSaveCommentImagesToGallery(ctx, keys);
+            },
+            onShareSelectedImages: (ctx: common.UIAbilityContext, keys: string[]) => {
+              void this.handleShareCommentImages(ctx, keys);
             },
           })
         }
@@ -1670,31 +2254,7 @@ struct Index {
           $r('sys.symbol.message_fill')
         ))
 
-        TabContent() {
-          HistoryView({
-            records: this.historyRecords,
-            listScroller: this.historyListScroller,
-            onRefresh: () => {
-              this.historyRecords = this.storage.loadHistory(true);
-              this.showToast('info', '历史记录已刷新');
-            },
-            onOpenViewer: (rec: DownloadHistoryRecord) => {
-              this.viewerWork = this.workFromHistoryRecord(rec);
-            },
-            onOpenAuthor: (rec: DownloadHistoryRecord) => {
-              void this.handleOpenAuthorProfile(rec.authorSecUid, rec.authorName, rec.authorAvatarUrl);
-            },
-            onConfirmDelete: (ids: string[], delFiles: boolean) => {
-              this.handleDeleteHistoryRecords(ids, delFiles);
-            },
-          })
-        }
-        .tabBar(this.buildBottomTabStyle(
-          '记录',
-          $r('sys.symbol.clock'),
-          $r('sys.symbol.clock_fill')
-        ))
-
+        // Tab 3: 设置 (Clean Grouped Settings + Storage & Tag Sub-Sheets)
         TabContent() {
           SettingsView({
             accountStatus: this.accountStatus,
@@ -1703,6 +2263,8 @@ struct Index {
             savedCookiePreview: this.savedCookiePreview,
             uncachedWorkCount: this.countUncachedWorks(),
             backgroundCaching: this.backgroundCaching,
+            storageSummary: this.storageSummary,
+            tagCount: this.tags.length,
             scrollScroller: this.settingsScroller,
             onApplyCookieString: (raw: string) => {
               void this.handleApplyCookies(raw);
@@ -1726,10 +2288,22 @@ struct Index {
             onThemeModeChange: (mode: ThemeMode) => {
               this.applyThemeMode(mode);
             },
+            onOpenStorageManager: () => {
+              this.historyRecords = this.storage.loadHistory(true);
+              this.refreshStorageSummary();
+              this.storageSheetOpen = true;
+            },
+            onOpenTagManager: () => {
+              this.openTagManager();
+            },
+            onClearCommentsCache: () => {
+              this.handleClearCommentsCache();
+            },
             onClearWorkspaceCache: () => {
               this.works = [];
               this.storage.saveWorkspaceWorks([]);
-              this.showToast('success', '已清空解析工作台缓存');
+              this.refreshStorageSummary();
+              this.showToast('success', '已清空画廊工作台列表');
             },
             onClearSavedMarks: () => {
               this.handleClearSavedMarks();
@@ -1750,19 +2324,17 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .scale({ x: this.splashExiting ? 1 : 0.965, y: this.splashExiting ? 1 : 0.965 })
+      .scale({ x: this.splashExiting ? 1 : 0.988, y: this.splashExiting ? 1 : 0.988 })
       .vertical(false)
       .barPosition(BarPosition.End)
       .barOverlap(true)
       .scrollable(true)
-      .animationDuration(380)
+      .animationDuration(240)
       .barFloatingStyle({
         barBottomMargin: this.bottomSafeHeight > 0 ? this.bottomSafeHeight : 16,
         adaptToHandedness: true,
         gradientMask: {
-          maskColor: this.isDarkMode
-            ? '#99000000'
-            : (this.paperTheme ? PAPER_DOCK_MASK : '#CCF1F3F5'),
+          maskColor: this.isDarkMode ? '#99000000' : themeDockMask(this.paperTheme),
           maskHeight: (this.bottomSafeHeight > 0 ? this.bottomSafeHeight : 16) + 74,
         },
         systemMaterialEffect: {
@@ -1773,56 +2345,105 @@ struct Index {
       .zIndex(1)
       .onSelected((idx: number) => {
         this.currentTabIndex = idx;
+        this.syncOverlaySystemBar();
       })
       .onChange((idx: number) => {
         this.currentTabIndex = idx;
+        if (idx === TAB_SETTINGS) {
+          this.refreshStorageSummary();
+        }
+        this.syncOverlaySystemBar();
         hilog.info(0x0000, 'DouyinTabs', 'Tab switched to index=%{public}d', idx);
       })
 
-      // Full-Screen Immersive Douyin Feed Overlay (completely hides bottom HdsTabs dock)
-      if (this.galleryFeedMode) {
+      // Full-Screen Immersive「漫游」Overlay Layer (zIndex 30: covers bottom Tab bar, keeps Gallery scroll intact)
+      if (this.roamVisible) {
         Column() {
           DouyinFeedView({
             works: this.works,
-            initialFilterIndex: this.galleryFeedFilterIdx,
-            initialSortMode: this.galleryFeedSortMode,
+            allTags: this.tags,
             isActive: this.pageForeground &&
+              this.roamVisible &&
               this.viewerWork === null &&
               !this.authorSheetVisible &&
               this.commentPreviewImage === null,
             busySavingGallery: this.viewerBusyGallery,
+            busySharing: this.busySharing,
+            liveAutoLoop: this.preferences.liveAutoLoop,
+            cacheDir: this.cacheDir,
             savedUpdateTick: this.gallerySaveTick,
-            onExitFeed: () => {
-              this.setGalleryFeedMode(false);
-            },
+            jumpWorkId: this.roamJumpWorkId,
+            jumpTick: this.roamJumpTick,
+            closeDrawerTick: this.roamCloseDrawerTick,
+            commentsTargetId: this.commentTargetId,
+            comments: this.commentsList,
+            commentImages: this.commentImages,
+            commentVoiceCount: this.commentVoiceCount,
+            commentsLoading: this.commentsLoading,
+            commentsLoadingMore: this.commentsLoadingMore,
+            commentsHasMore: this.commentsHasMore,
+            commentsRateLimited: this.commentsRateLimited,
+            loadingReplyCid: this.loadingReplyCid,
+            commentsWarning: this.commentsWarning,
+            busySavingCommentImages: this.commentBusyGallery,
+            previewCommentImage: $commentPreviewImage,
             onHydrateWork: (w: AwemeWork): AwemeWork => {
               return this.storage.hydrateWorkDetail(w);
             },
             onRefreshWork: async (w: AwemeWork): Promise<AwemeWork | null> => {
               return await this.handleRefreshWork(w);
             },
-            onSaveSelectedToGallery: (
-              ctx: common.UIAbilityContext,
-              w: AwemeWork,
-              indices: number[]
-            ) => {
+            onEnsureSlideCached: async (w: AwemeWork, idx: number): Promise<boolean> => {
+              return await this.handleEnsureSlideCached(w, idx);
+            },
+            onSaveSelectedToGallery: (ctx: common.UIAbilityContext, w: AwemeWork, indices: number[]) => {
               void this.handleSaveSelectedAssetsToGallery(ctx, w, indices);
+            },
+            onShareWorkAssets: (ctx: common.UIAbilityContext, w: AwemeWork, indices: number[]) => {
+              void this.handleShareWorkAssets(ctx, w, indices);
+            },
+            onSetFavorite: (w: AwemeWork, fav: boolean) => {
+              this.handleSetWorkFavorite(w, fav);
+            },
+            onOpenTagSheet: (w: AwemeWork) => {
+              this.openTagSheetForWork(w);
             },
             onOpenViewer: (w: AwemeWork) => {
               this.openViewerForWork(w);
             },
-            onOpenComments: (w: AwemeWork) => {
-              this.openCommentsForAweme(w.awemeId);
-            },
             onOpenAuthor: (w: AwemeWork) => {
               void this.handleOpenAuthorProfile(w.authorSecUid, w.authorName, w.authorAvatarUrl);
+            },
+            onRequestComments: (awemeId: string, force: boolean) => {
+              void this.handleLoadComments(awemeId, force);
+            },
+            onLoadMoreComments: () => {
+              void this.handleLoadMoreComments();
+            },
+            onToggleOrLoadReplies: (cid: string, more: boolean) => {
+              void this.handleLoadCommentReplies(cid, more);
+            },
+            onSaveCommentImages: (ctx: common.UIAbilityContext, keys: string[]) => {
+              void this.handleSaveCommentImagesToGallery(ctx, keys);
+            },
+            onShareCommentImages: (ctx: common.UIAbilityContext, keys: string[]) => {
+              void this.handleShareCommentImages(ctx, keys);
+            },
+            onOpenFullCommentsTab: (awemeId: string) => {
+              this.openFullCommentsTabForAweme(awemeId);
+            },
+            onExitRoam: () => {
+              this.closeRoamOverlay();
+            },
+            onCommentDrawerStateChange: (open: boolean) => {
+              this.roamCommentDrawerOpen = open;
             },
           })
         }
         .width('100%')
         .height('100%')
         .zIndex(30)
-        .transition(springModalTransition())
+        .transition(springSheetSlideUpTransition(this.motionStyle))
       }
 
       // Author Profile Modal Sheet
@@ -1845,7 +2466,7 @@ struct Index {
             },
             onAddWorksToWorkspace: (list: AwemeWork[]) => {
               this.upsertWorksFront(list);
-              this.showToast('success', `已将 ${list.length} 个作品加入工作台`);
+              this.showToast('success', `已将 ${list.length} 个作品加入画廊`);
             },
             onLoadMore: () => {
               void this.handleLoadMoreAuthorPosts();
@@ -1862,7 +2483,7 @@ struct Index {
         .width('100%')
         .height('100%')
         .zIndex(40)
-        .transition(springSheetSlideUpTransition())
+        .transition(springSheetSlideUpTransition(this.motionStyle))
       }
 
       // Interactive Media Viewer Modal
@@ -1870,7 +2491,9 @@ struct Index {
         Column() {
           MediaViewerSheet({
             work: this.viewerWork,
+            allTags: this.tags,
             busySavingGallery: this.viewerBusyGallery,
+            busySharing: this.busySharing,
             busyExportingMusic: this.viewerBusyExportMusic,
             cacheDir: this.cacheDir,
             savedUpdateTick: this.gallerySaveTick,
@@ -1878,6 +2501,7 @@ struct Index {
             liveAutoLoop: this.preferences.liveAutoLoop,
             onClose: () => {
               this.viewerWork = null;
+              this.syncOverlaySystemBar();
             },
             onSaveSelectedToGallery: (
               ctx: common.UIAbilityContext,
@@ -1885,6 +2509,19 @@ struct Index {
               indices: number[]
             ) => {
               void this.handleSaveSelectedAssetsToGallery(ctx, w, indices);
+            },
+            onShareSelectedAssets: (
+              ctx: common.UIAbilityContext,
+              w: AwemeWork,
+              indices: number[]
+            ) => {
+              void this.handleShareWorkAssets(ctx, w, indices);
+            },
+            onToggleFavorite: (w: AwemeWork) => {
+              this.handleSetWorkFavorite(w, !w.favorited);
+            },
+            onOpenTagSheet: (w: AwemeWork) => {
+              this.openTagSheetForWork(w);
             },
             onEnsureSlideCached: async (w: AwemeWork, idx: number): Promise<boolean> => {
               return await this.handleEnsureSlideCached(w, idx);
@@ -1899,7 +2536,7 @@ struct Index {
               void this.handleExportWorkMusic(ctx, w);
             },
             onOpenComments: (w: AwemeWork) => {
-              this.openCommentsForAweme(w.awemeId);
+              this.openFullCommentsTabForAweme(w.awemeId);
             },
             onOpenAuthor: (w: AwemeWork) => {
               void this.handleOpenAuthorProfile(w.authorSecUid, w.authorName, w.authorAvatarUrl);
@@ -1909,16 +2546,17 @@ struct Index {
         .width('100%')
         .height('100%')
         .zIndex(50)
-        .transition(springModalTransition())
+        .transition(springModalTransition(this.motionStyle))
       }
 
-      // Full-Screen Swipeable Comment Image Lightbox (above floating HdsTabs)
+      // Full-Screen Swipeable Comment Image Lightbox (with direct share + save)
       if (this.commentPreviewImage !== null) {
         Column() {
           CommentImageLightbox({
             images: this.commentImages,
             initialImage: this.commentPreviewImage,
             busySaving: this.commentBusyGallery,
+            busySharing: this.busySharing,
             savedUpdateTick: this.gallerySaveTick,
             onClose: () => {
               this.commentPreviewImage = null;
@@ -1926,15 +2564,18 @@ struct Index {
             onSaveImage: (ctx: common.UIAbilityContext, key: string) => {
               void this.handleSaveCommentImagesToGallery(ctx, [key]);
             },
+            onShareImage: (ctx: common.UIAbilityContext, key: string) => {
+              void this.handleShareCommentImages(ctx, [key]);
+            },
           })
         }
         .width('100%')
         .height('100%')
         .zIndex(55)
-        .transition(springModalTransition())
+        .transition(springModalTransition(this.motionStyle))
       }
 
-      // Top Semantic Toast Banner
+      // Adaptive Liquid Glass Toast Banner (high contrast on Light / Paper / Dark / Roam)
       if (this.toastText.length > 0) {
         Row({ space: 8 }) {
           SymbolGlyph(
@@ -1945,65 +2586,100 @@ struct Index {
                 : $r('sys.symbol.exclamationmark_triangle_fill'))
           )
             .fontSize(16)
-            .fontColor([Color.White])
+            .fontColor([
+              this.toastKind === 'success'
+                ? (this.isDarkMode || this.roamVisible ? '#34D399' : '#059669')
+                : (this.toastKind === 'error'
+                  ? (this.isDarkMode || this.roamVisible ? '#F87171' : '#DC2626')
+                  : (this.toastKind === 'warning'
+                    ? (this.isDarkMode || this.roamVisible ? '#FBBF24' : '#D97706')
+                    : (this.isDarkMode || this.roamVisible ? '#60A5FA' : '#0A59F7')))
+            ])
 
           Text(this.toastText)
-            .fontSize(12)
+            .fontSize(12.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Color.White)
+            .fontColor(
+              this.isDarkMode || this.roamVisible
+                ? Color.White
+                : themeTextPrimary(this.paperTheme)
+            )
             .layoutWeight(1)
             .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-        .backgroundColor(this.toastBg())
-        .borderRadius(16)
-        .systemMaterial(new uiMaterial.ImmersiveMaterial({
-          style: uiMaterial.ImmersiveStyle.THIN,
-          applyShadow: true,
-        }))
+        .borderRadius(18)
+        .border({
+          width: 0.75,
+          color: this.isDarkMode || this.roamVisible
+            ? 'rgba(255,255,255,0.18)'
+            : 'rgba(255,255,255,0.82)',
+        })
+        .systemMaterial(
+          this.isDarkMode || this.roamVisible
+            ? glassToastSurface(this.toastKind)
+            : glassFloatingCapsule(false, this.paperTheme, false)
+        )
         .margin({ top: this.topSafeHeight + 8, left: 16, right: 16 })
         .zIndex(100)
-        .transition(springToastTransition())
+        .transition(springToastTransition(this.motionStyle))
         .onClick(() => {
           this.toastText = '';
         })
       }
 
-      // In-app splash: pixel-identical to the system start window (same icon, same centered
-      // position, same background), so the hand-off is seamless; then a soft light ring
-      // ripples out while the icon lifts and fades to reveal the gallery underneath.
+      // Seamless, Ultra-Fast Launch Handoff (zero ugly ring, exact icon parity, 180ms optical dissolve)
       if (this.splashVisible) {
         Stack() {
-          Circle()
-            .width(this.splashIconVp)
-            .height(this.splashIconVp)
-            .fill(Color.Transparent)
-            .stroke($r('app.color.accent'))
-            .strokeWidth(2)
-            .opacity(this.splashExiting ? 0 : 0.55)
-            .scale({ x: this.splashExiting ? 2.4 : 1, y: this.splashExiting ? 2.4 : 1 })
-
           Image($r('app.media.startIcon'))
             .width(this.splashIconVp)
             .height(this.splashIconVp)
             .objectFit(ImageFit.Contain)
             .draggable(false)
             .syncLoad(true)
-            .scale({ x: this.splashExiting ? 1.18 : 1, y: this.splashExiting ? 1.18 : 1 })
+            .scale({ x: this.splashExiting ? 0.94 : 1, y: this.splashExiting ? 0.94 : 1 })
             .opacity(this.splashExiting ? 0 : 1)
         }
         .width('100%')
         .height('100%')
         .alignContent(Alignment.Center)
-        .backgroundColor(this.paperTheme ? PAPER_BG_BASE : $r('app.color.start_window_background'))
+        .backgroundColor(this.paperTheme ? themeBaseBg(true) : $r('app.color.start_window_background'))
         .opacity(this.splashExiting ? 0 : 1)
         .hitTestBehavior(this.splashExiting ? HitTestMode.None : HitTestMode.Default)
         .zIndex(300)
       }
+
+      // Invisible host anchor for Liquid Glass Tag & Storage bindSheets
+      Column()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.tagSheetOpen, this.tagSheetBuilder(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          backgroundColor: Color.Transparent,
+          systemMaterial: glassSheetSurface(this.paperTheme),
+        })
+      Column()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.storageSheetOpen, this.storageSheetBuilder(), {
+          height: SheetSize.LARGE,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          backgroundColor: Color.Transparent,
+          systemMaterial: glassSheetSurface(this.paperTheme),
+        })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.paperTheme ? PAPER_BG_BASE : $r('app.color.page_bg'))
+    .backgroundColor(
+      this.roamVisible
+        ? '#000000'
+        : themeBaseBg(this.paperTheme)
+    )
   }
 }

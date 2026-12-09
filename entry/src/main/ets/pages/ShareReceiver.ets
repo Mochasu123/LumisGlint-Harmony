@@ -131,7 +131,7 @@ struct ShareReceiver {
         abilityName: 'EntryAbility',
         parameters: {
           fromSharePanel: true,
-          openTab: this.suggestSettings ? 3 : 0,
+          openTab: this.suggestSettings ? 2 : 0,
           shareErrorMsg: this.errorMessage,
         },
       });

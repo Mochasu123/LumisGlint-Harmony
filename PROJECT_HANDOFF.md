@@ -1,5 +1,6 @@
 # 拾光影（HarmonyOS NEXT 客户端）开发与设计交接文档
 
+> **文档最后更新**：2026-12-09（Lumis 2.0 全面焕新：3-Tab 架构 `画廊 / 评论 / 设置` + 全屏沉浸「漫游」层、零残留高速直享、彩色标签与 `HdsColorPicker`、防风控分页评论与原比例缩略图、6 款画册光影与线性/灵动双弹簧）  
 > 本文档面向 AI 编程助手与后续开发者，用于在**独立对话**中无缝接手「拾光影」鸿蒙原生客户端的开发、调试与打包工作。  
 > **重要说明**：本项目已从原混合仓库 `C:\Workspace\CodeApply\douyin-downloader\harmonyos` 独立拆分至 `C:\Workspace\CodeApply\shiguangying-harmony`，**与 PC 桌面端彻底解耦、独立运行**（无需连接 PC 后端）。
 
@@ -10,15 +11,16 @@
 | 项目项 | 值 / 说明 |
 | :--- | :--- |
 | **应用名称** | **拾光影 / LumisGlint**（由「抖音下载器」更名而来） |
-| **Git 远端** | `origin`：`https://github.com/Mochasu123/LumisGlint-Harmony.git` |
+| **Git 远端** | `origin`：`https://github.com/Mochasu123/LumisGlint-Harmony.git`（主分支 `main`） |
 | **Bundle Name** | `com.mochasu.douyindownloader` |
 | **项目目录** | `C:\Workspace\CodeApply\shiguangying-harmony` |
-| **技术栈** | HarmonyOS NEXT 原生 ArkTS / ArkUI（API `26.0.0`，`UIDesignKit` / `ArkWeb` / `MediaLibraryKit` / `MediaKit` / `ImageKit` / `CoreFileKit` / `NetworkKit`） |
-| **入口 Ability** | `EntryAbility`（位于 `entry/src/main/ets/entryability/EntryAbility.ets`） |
-| **图标与视觉** | 柔和雾蓝晴空渐变 + 极简白色圆角光圈分层图标（`AppScope` & `entry` `background.png` / `foreground.png` / `startIcon.png`） |
-| **主题模式** | 完整适配浅色 / 深色 / 跟随系统（17 组语义化颜色 Token） |
-| **真机调试设备** | Huawei Mate 80 Pro（通过无线调试 `hdc` 部署验证，签名 HAP 位于 `entry/build/default/outputs/default/entry-default-signed.hap`） |
-| **安全敏感文件** | `build-profile.json5` 内含本机调试签名证书路径与密码，**已写入 `.gitignore`，严禁提交到任何仓库**；仓库内提供脱敏模板 `build-profile.example.json5` |
+| **技术栈** | HarmonyOS NEXT 原生 ArkTS / ArkUI（API `26.0.1`，`UIDesignKit` / `ArkWeb` / `ShareKit` / `AssetStoreKit` / `CryptoArchitectureKit` / `MediaLibraryKit` / `MediaKit` / `ImageKit` / `CoreFileKit` / `NetworkKit`） |
+| **入口 Ability** | 主应用 `EntryAbility`（`entryability/EntryAbility.ets`）；系统分享扩展 `ShareAbility`（`shareability/ShareAbility.ets`，`ShareExtensionAbility`） |
+| **图标与视觉** | 柔和雾蓝晴空渐变 + 极简白色圆角光圈分层图标 + 288px 超椭圆透明启动图（`AppScope` & `entry`） |
+| **外观与动效** | 跟随系统 / 浅色 / 深色（17 组语义化 Token）+ 可选 **「棉纸暖白（Paper）」画册光** + 原生 120Hz **欠阻尼弹簧物理** |
+| **真机调试设备** | Huawei Mate 80 Pro（HarmonyOS 7.0.0.130，API 26.0.1；无线调试 `hdc` 部署，签名 HAP：`entry/build/default/outputs/default/entry-default-signed.hap`） |
+| **DevEco / SDK 路径** | `C:\Program Files\Huawei\DevEco Studio`（`hdc.exe` 位于 `C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe`，已从旧路径 `C:\Tools` 迁移） |
+| **安全敏感文件** | `build-profile.json5` 内含本机调试签名证书路径与密码，**已写入 `.gitignore`，严禁编辑、暂存或提交到任何仓库**；仓库内提供脱敏模板 `build-profile.example.json5` |
 
 ---
 
@@ -28,43 +30,64 @@
 shiguangying-harmony/
 ├── .gitignore                        # 屏蔽 build-profile.json5、build/、.hvigor/、oh_modules/
 ├── build-profile.example.json5       # 构建配置脱敏模板
-├── build-profile.json5               # [本地私有] 含真实调试签名配置，严禁提交
+├── build-profile.json5               # [本地私有] 含真实调试签名配置，严禁改动或提交
+├── PROJECT_HANDOFF.md                # 本文档（项目全景交接与调试手册）
+├── OPTIMIZATION_NOTES_2026-12-03.md  # 2026-12-03 首轮冷启动/本地优先/查看器重构详录
 ├── AppScope/
 │   ├── app.json5                     # bundleName、versionName
 │   └── resources/base/
 │       ├── element/string.json       # app_name = "拾光影"
 │       └── media/                    # 分层图标 background.png / foreground.png
 └── entry/src/main/
-    ├── module.json5                  # INTERNET、GET_NETWORK_INFO 权限，ArkUI UIMaterial 开启
+    ├── module.json5                  # 权限声明、EntryAbility + ShareAbility (ShareExtensionAbility) 注册
     ├── resources/
     │   ├── base/element/
     │   │   ├── color.json            # 浅色模式 17 项语义配色 Token
+    │   │   ├── float.json
     │   │   └── string.json           # EntryAbility_label = "拾光影"
-    │   ├── base/media/               # 图标资源 + startIcon.png
+    │   ├── base/media/               # 图标资源 + 288px 圆角 startIcon.png
+    │   ├── base/profile/
+    │   │   ├── backup_config.json
+    │   │   └── main_pages.json       # 页面清单：pages/Index、pages/ShareReceiver
     │   └── dark/element/color.json   # 深色模式 17 项语义配色 Token
     └── ets/
         ├── entryability/
-        │   └── EntryAbility.ets      # 应用初始化、themeMode 加载、onConfigurationUpdate 深浅色与状态栏联动
+        │   └── EntryAbility.ets      # 应用冷启动、themeMode/paperGlow 同步、Share Want 路由、onBackground 落盘
+        ├── entrybackupability/
+        │   └── EntryBackupAbility.ets
+        ├── shareability/
+        │   └── ShareAbility.ets      # ShareExtensionAbility：抖音内「分享 → 拾光影」承载入口（不跳转主 App）
         ├── model/
-        │   └── DouyinModels.ets      # 数据模型（AwemeWork / MediaAssetItem / CommentItem / AuthorProfile / DownloadHistoryRecord 等）
+        │   └── DouyinModels.ets      # 核心模型（AwemeWork 含 tagIds/favorited、GalleryTag、ShareOutcome、StorageSummary、CommentItem、CommentsLoadResult 等）
         ├── pages/
-        │   └── Index.ets             # 主框架（HdsTabs 沉浸光感浮底栏 + 隐藏 Web 容器 + 全局状态与业务调度）
+        │   ├── Index.ets             # 主框架（4-Tab HdsTabs `画廊/漫游/评论/设置`、Paper 底层微光、隐藏 ArkWeb 桥、冷启动清理 share_tmp、评论共享磁盘缓存、查看器/作者/标签/存储/灯箱/自适应液态玻璃 Toast）
+        │   └── ShareReceiver.ets     # 系统分享扩展页：独立后台解析入库、失败重试/跳转指引、成功直接关闭返回抖音
         ├── components/
-        │   ├── ParseView.ets         # 首页（粘贴解析框滚动折叠、4分类滑动 Swiper、工作台网格、音符/评论角标）
-        │   ├── MediaViewerSheet.ets  # iOS 风格全屏媒体预览（MovingPhotoView + 胶片条拖动 + 单页/选存 + 已保存按钮态/解锁重存 + BGM 播放/导出 + 作者跳转）
-        │   ├── AuthorProfileSheet.ets# 作者主页弹窗（资料卡 + 粉丝/获赞/作品统计 + 分页网格 + 全部导入）
-        │   ├── CommentsView.ets      # 评论与评论图库（列表/图库左右滑 Swiper + 按需展开楼中楼 + 全屏左右切图弹窗 CommentImageLightbox + 已保存态）
-        │   ├── HistoryView.ets       # 下载记录（文件体积、配乐标签、三态相册状态、批量清理含源文件）
-        │   └── SettingsView.ets      # Cookie 管理（有效自动折叠、15天被动重验）、外观切换（系统/浅/深）、偏好设置
+        │   ├── ParseView.ets         # 「画廊」Tab 0（6 分类含「收藏」、彩色标签筛选条、2 列画册/3 列纯图切换、纵深视差 Swiper、长按分享/标签/收藏、批量贴标签/直享/缓存/移除、液态玻璃悬浮粘贴胶囊）
+        │   ├── DouyinFeedView.ets    # 「漫游」Tab 1（独立一级 Tab 禁外层横滑、双击收藏+120Hz 弹簧红心、长按 2× 倍速、实况内联播放、抖音式底部 66% 评论半屏抽屉+视频顶缩 34%、纯净全屏隐底栏、标签筛选与直享）
+        │   ├── CommentPanelContent.ets # 共享评论核心（LazyForEach 虚拟化、`LiquidGlassSegmentBar` 热评/图库丝滑横滑、本地搜词+带图筛选、触底柔和分页、评论图直享/存相册）
+        │   ├── CommentsView.ets      # 「评论」Tab 2（画廊封面横滑快切条、折叠搜索框、CommentPanelContent 与支持直享/弹簧缩放的独立灯箱 CommentImageLightbox）
+        │   ├── MediaViewerSheet.ets  # 媒体预览页（下拉阻尼回弹关闭、顶部收藏/标签点、底部直享/选存、AVPlayer+XComponent、实况循环/预取、胶片条快跳、BGM 播放与导出）
+        │   ├── TagManagerSheet.ets   # 彩色标签与调色器弹窗（单作品/批量贴标/标签库管理、8 枚 iOS 语义色点 + API 26 原生 HdsColorPicker 网格/色谱/滑块）
+        │   ├── StorageManageSheet.ets# 存储与本地缓存管理弹窗（替代原「记录」Tab：可视化占用条、视频/图文/失效筛选、搜索、批量清沙箱、清评论缓存、补齐离线缓存）
+        │   ├── SettingsView.ets      # 「设置」Tab 3（Apple/HarmonyOS 分组卡片、28vp 彩色图标徽章、可视化主题卡、外观与光影/采集解析/画廊存储/维护重置）
+        │   ├── LiquidGlassControls.ets # 共享动效与视觉原语（`computeDepthMotion`、`LiquidGlassSegmentBar`、`SettingsIconBadge`、`ThemeStyleCard`）
+        │   ├── AuthorProfileSheet.ets# 作者主页抽屉（资料卡 + 统计 + 3D 弹簧卡片网格 + 分页加载 + 全部导入，完整适配棉纸主题）
+        │   └── SpringPaperEffects.ets# 原生静态 PaperAmbientBackdrop 径向微光层 + SpringTouchCard 3D 欠阻尼按压回弹容器
         ├── service/
-        │   ├── DouyinWebBridge.ets   # ArkWeb 桌面容器签名桥、分片回传、验证码透明层拉起、容器漂移自愈
-        │   ├── MediaDownloadService.ets # 下载器（100MB maxLimit、MP4 ftyp校验、WebP/HEIC转SDR JPG与旧缓存自愈、60B实况打包、超10s无损裁帧/视频回退、SaveButton写入、MP3导出）
-        │   └── StorageService.ets    # JSON 持久化、旧版本地缓存字段兼容水合、文件存在性/大小核算
+        │   ├── DouyinWebBridge.ets   # ArkWeb 桌面容器签名桥（含 `runWithCommentGuard` 防风控节流队列：串行并发=1、1.2–2.4s 随机抖动、60s 滑动窗上限、20s 熔断冷却与单页 20 条评论加载）
+        │   ├── MediaDownloadService.ets # 下载器（100MB maxLimit、MP4 校验、WebP/HEIC 转 SDR JPEG、60B 实况打包、10s 无损裁帧、直享临时拉取辅助 `downloadSingleAssetToTempDir` / `ensureMergedLivePhotoForShare`）
+        │   ├── ShareService.ets      # 系统直享服务（ShareKit 零拷贝共享视频 MP4 / 60B 实况图 / GIF / 静图、与相册保存解耦、cacheDir/share_tmp 三重延时+冷启动自动清零）
+        │   ├── SecureCookieStore.ets # 基于 AssetStoreKit 硬件密钥库 + CryptoArchitectureKit AES-256-GCM 的 Cookie 密文存储（旧明文自动迁移清理）
+        │   └── StorageService.ets    # 索引/详情拆分存储（持久化 tagIds/favorited、gallery_tags.json、comments_cache/<id>.json 30 作品 24h LRU 磁盘缓存、computeStorageSummary 与跨进程原子写）
         └── utils/
-            ├── JsonHelper.ets        # 安全 JSON 提取、sanitizeFileName、sanitizeGalleryTitle（防401）
-            ├── LivePhotoPacker.ets   # 华为/鸿蒙单文件 60B LIVE_ 实况图合并/拆包、MP4 多轨时长解析（readMp4DurationInfo）与纯 ArkTS moov 无损裁帧（trimMp4DurationBuffer）
-            ├── MediaExtractor.ets    # 抖音 JSON 提取（图文/视频/H264实况/配乐/评论/语音统计）
-            └── UrlParser.ets         # 分享口令提取、短链 RCP 重定向解析、作品/用户/合集/音乐路由识别
+            ├── ArrayDataSource.ets   # LazyForEach 通用 IDataSource 封装
+            ├── JsonHelper.ets        # 安全 JSON 提取、sanitizeFileName、sanitizeGalleryTitle（防 401）
+            ├── LivePhotoPacker.ets   # 华为/鸿蒙单文件 60B LIVE_ 实况图合并/拆包、MP4 多轨时长解析与纯 ArkTS moov 无损裁帧
+            ├── MediaExtractor.ets    # 抖音 JSON 提取（无水印 JPEG/高码率视频过滤、H264 实况优先、配乐/评论/语音统计）
+            ├── MediaUrls.ets         # 封面/缩略图/原图 URL 优选、抖音链接过期检测、渐进解码 sourceSize 计算
+            ├── ThemeAndSpring.ets    # 棉纸暖白（Paper）语义色板函数 + 原生 120Hz 欠阻尼弹簧曲线与非对称 TransitionEffect 构建器
+            └── UrlParser.ets         # 分享口令提取、短链 RCP 重定向解析（带内存缓存）、作品/用户/合集/音乐路由识别
 ```
 
 ---
@@ -72,71 +95,75 @@ shiguangying-harmony/
 ## 三、核心架构与已验证设计决策
 
 ### 1. 抖音签名请求桥接：`DouyinWebBridge` + 隐藏 `<Web>`
-- **无服务端纯端上请求方案**：在 `Index.ets` 最底层放置全屏 `<Web src="about:blank">`（平常 `zIndex(0)`、`opacity(0)`、`enabled(false)`、`hitTestBehavior(HitTestMode.None)`，UA 设为桌面 Chrome），加载 `https://www.douyin.com/` 完成风控 SDK（`bdms` / `byted_acrawler`）初始化后，通过 `runJavaScript` 执行带 `credentials: 'include'` 的相对路径 `fetch()`，经 `javaScriptProxy`（`__dyNativeBridge`）分片（`FETCH_CHUNK_SIZE = 16000`）回传给 ArkTS。
-- **验证码交互兜底**：JS 轮询检测页面验证码 `iframe`（`verifycenter/captcha`、`captcha/v2`），一旦触发则将 `<Web>` 提升至 `zIndex(95)` 与用户交互层让用户手动过滑块；过验后自动重新发包。
-- **Cookie 校验策略**：设置页导入 PC Cookie 后持久化并在本地缓存已验证状态 **15 天**（`COOKIE_REVERIFY_INTERVAL_MS`），避免每次冷启动都弹窗扰民；支持 6 个月以上长期可用态下仅过期或用户点「重测」才被动复检。
-- **防拖拽劫持四重加固**（已踩坑修复）：ArkUI `Image` 默认开启系统拖拽，曾导致长按图片将 `file://` URI 拖进隐藏 `<Web>` 引发容器跳离 `douyin.com`、所有接口报错。现已加固：
-  1. `<Web>` 设置 `.fileAccess(false)` 与 `.allowDrop(null)`；
-  2. `<Web>` 增加 `onLoadIntercept` 拦截一切 `file://` 与 `data:` 导航；
-  3. `ParseView`、`MediaViewerSheet`、`AuthorProfileSheet`、`CommentsView`（含 `CommentImageLightbox`）内所有 `Image` 均显式 `.draggable(false)`；
-  4. `DouyinWebBridge` 的 `onPageFinished` 与 `fetchJsonDetailed` 检测容器 URL 偏离 `douyin.com` 时自动 `refreshBridge()` 并等待就绪重试。
+- **无服务端纯端上签名**：在 `Index.ets` 最底层挂载延迟初始化的 `<Web src="about:blank">`（冷启动首帧遮罩退出后再挂载，避免阻塞首帧；平常 `zIndex(0)`、`opacity(0)`、`enabled(false)`、`hitTestBehavior(HitTestMode.None)`，UA 设为桌面 Chrome），直连 `https://www.douyin.com/jingxuan`，并在 `onPageBegin` 阶段即启动风控 SDK（`bdms` / `byted_acrawler`）及 `window.fetch` hook 就绪探针，就绪耗时 ~3.5s。
+- **传输与稳定性加固**：
+  - 64KB 主动分片推送（`onFetchChunk`），避免单次 `runJavaScript` 大返回值截断；
+  - 针对冷启动或瞬态网络导致的 `Failed to fetch` / `HTTP 403`，内置 **3 次自动重试**与 `window.fetch` hook 就绪校验，显著降低偶发报错；
+  - 非验证码态通过 `onInterceptRequest` 拦截 `douyinvod.com` / `bytevcloud.com` / `.mp4` / `.m4s` / `.flv`，阻止后台 `/jingxuan` 偷跑视频流量与算力；
+  - 检测到验证码 `iframe` 时将 `<Web>` 升至 `zIndex(95)` 供用户过滑块，通过后自动复发请求。
+- **Cookie 安全与校验策略**：由 `SecureCookieStore.ets` 使用 `AssetStoreKit` + AES-256-GCM 密文落盘 `saved_cookies.enc`（自动迁移并清理历史明文）；校验通过后本地缓存 **15 天**（`COOKIE_REVERIFY_INTERVAL_MS`），避免每次启动打扰。
+- **防拖拽劫持四重加固**：`<Web>` 开启 `.fileAccess(false)` + `.allowDrop(null)` + `onLoadIntercept` 拦截 `file://`/`data:`；全应用 `Image` 统一 `.draggable(false)`；桥接层检测到容器偏离 `douyin.com` 自动 `refreshBridge()` 重试。
 
-### 2. 实况图（Moving Photo）全链路与系统相册导出
-- **流选择**：在 `MediaExtractor.ets` 对图集实况与评论实况视频启用 `preferH264 = true`（优先 `play_addr_h264` 及非 `h265/hevc` 码率流），规避系统相册对 H.265 短视频长按不播放的问题。
-- **静图格式纠偏与旧缓存自愈**（已修复抖音评论区提示「暂不支持该素材上传」）：
-  - 抖音图集静图 CDN 虽带 `.jpg` 但常返回 WebP 字节流。曾因 `detectImageExtFromBytes()` 将 `'WEBP'` 魔数误写为 `'WEPP'`（`0x50` 误代 `0x42`），导致静图与实况静帧以原始 `image/webp` 字节伪装 `.jpg` 入库，系统相册选择器报 `unsupported mime type = image/webp`、抖音评论上传拒绝该素材。
-  - 现已修正 `'WEBP'` 魔数并补充 `HEIC`/`AVIF` 检测，`transcodeToJpeg()` 统一输出标准 SDR JPEG（`quality: 95`、`bufferSize: 25MB`、`PackingDynamicRange.SDR`），并在 `saveSingleImageToGallery()`、`extractLiveSlideForViewer()`、`downloadSingleFileLivePhoto()` 中对沙箱内历史误存的 WebP 静图及单文件实况静帧自动转码覆写自愈。
-- **下载校验**：`MediaDownloadService.ets` 请求固定传 `maxLimit: 100 * 1024 * 1024`（默认仅 5MB 极易截断视频），同时校验 HTTP `200..299` 与 MP4 `ftyp` 魔数（`isValidMp4Buffer`）。
-- **单文件打包与纯 ArkTS 无损裁帧（`LivePhotoPacker.ets`）**：
-  - 沙箱内只存 1 个 `.jpg` 实况文件，格式为 `[JPEG] + [MP4] + [60B ASCII Trailer]`（`v6_f0` + `0:<durationMs>` + `LIVE_<videoSize + 20>`），兼容 60B / 40B / 20B 拆包。
-  - 提供 `readMp4DurationInfo()`（联合检查 `mvhd`/`tkhd`/`mdhd`/`elst`/`stts` 各轨真实最大时长）与 `trimMp4DurationBuffer()`（纯 `moov` 层无损尾帧裁剪，支持 `ctts` B 帧安全边界、`stts`/`stsz`/`stss`/`stsc`/`stco`/`co64`/`sbgp`/`elst` 更新及 `moov` 前后置偏移修正，不重编码、零画质损失）。
-- **系统图库写入（已修复 `401 displayName` 与 `401 moving photo duration >10s`）**：
-  - 使用安全控件 `SaveButton` 获权；写入实况先将单文件拆成临时 JPEG 与 MP4 到 `cacheDir`，再通过 `fileUri.getUriFromPath(...)` 分别注入 `IMAGE_RESOURCE` 和 `VIDEO_RESOURCE`（`subtype: PhotoSubtype.MOVING_PHOTO`）。
-  - **标题合法性修复**：统一使用 `JsonHelper.sanitizeGalleryTitle()`（仅保留中英文数字 `_-` 并限长 32 字符），并在 `submitGalleryAsset()` 中仅针对标题类 `401` 自动回退纯 ASCII `dy_<时间戳>_<随机数>` 重试（收窄 `isDisplayNameError()`，避免把视频时长 `401` 误判为标题错误）。
-  - **实况 10 秒上限适配**：HarmonyOS `MediaLibraryKit` 严格校验 `PhotoSubtype.MOVING_PHOTO` 视频时长满足 `0 < duration ≤ 10s`（常见 10.000s 视频因 AAC 分帧对齐总时长达 `10.032s`）。导出时分场景处理：
-    - 轻微超时（`≤ 10.5s`，或视频轨 `≤ 10s` 且总时长 `≤ 11.5s`）：对临时 MP4 无损裁帧至 `≤ 10000ms` 后按原生实况写入（若系统舍入仍报时长 `401`，自动以 `9900ms` 重试一次），沙箱原文件保持无损；
-    - 明显超时（`> 10.5s` 的图文混排长视频片段）：避免截断后半段内容，自动回退按完整视频（`PhotoType.VIDEO`）写入相册并 Toast 告知；0ms 异常视频降级保存静图。
+### 2. 抖音系统分享不跳 App 后台入库：`ShareExtensionAbility`
+- **交互链路**：在抖音点击「分享 → 拾光影」时，系统拉起独立扩展进程 `ShareAbility` → `pages/ShareReceiver.ets`，原地静默完成短链解析、作品拉取与离线缓存。
+  - **解析成功**：通过 `StorageService` 的跨进程原子写（`writeTextFileAtomicSync`：`tmp` + `renameSync`）写入作品与跨进程同步队列，随后调用 `session.terminateSelfWithResult({ resultCode: systemShare.ShareAbilityResultCode.CLOSE })` **直接关闭整个系统分享面板回到抖音**（不再退回系统分享菜单）；主 App 下次切回前台时在 `Index.ets` 自动回放同步队列刷新画廊。
+  - **解析失败**：停留弹窗给出明确错误原因，提供「重试」与「前往拾光影查看」按钮。
+- **已知系统边界**：经 SDK `.d.ts` 与真机 `hilog` 验证，HarmonyOS 系统 `SystemShareModalIndex` 强制以外层 `SheetSize.LARGE` 承载 `ShareExtensionAbility`，目前三方扩展无公开 API 将外层系统弹窗高度限制为 `Medium`，属系统框架限制。
 
-### 3. UI / 交互架构设计
-- **主导航与光感材质**：采用 API 26 `HdsTabs`（`barOverlap(true)`、`scrollable(true)`、`barFloatingStyle` 适配 `hdsMaterial.MaterialType.IMMERSIVE`），支持横向手势与底部悬浮胶囊切换 `解析 / 评论 / 记录 / 设置`。
-- **首页（`ParseView.ets`）**：
-  - 链接解析成功后监听 `parseSuccessTick` 自动清空输入框；去除冗余提示与“解析并下载”多余按钮，统一为「解析」；支持列表下划时输入框平滑折叠为顶部单行横条。
-  - **4 分类串联滑动**：`全部 → 视频 → 图文 → 实况` 包裹在带 `EdgeEffect.Spring` 与 `SwiperNestedScrollMode.SELF_FIRST` 的 `Swiper` 中：最左向右滑呈弹簧回弹，向右顺滑切换 4 个分类后继续左滑可衔接进入外层「评论」Tab。
-  - 卡片右上角用 `sys.symbol.music_fill`（音符图标）标识含配乐图文；展示评论总数而不提前抓详情；支持点击 `@作者名` 打开 `AuthorProfileSheet`。
-- **iOS 风格预览页（`MediaViewerSheet.ets`）**：
-  - **浅色/深色画布自适应**：浅色模式 + 显示顶底栏时使用纯白画布（`#FFFFFF`）与浅色毛玻璃顶/底栏，深色模式或单击沉浸隐藏控制栏时切为纯黑画布（`#000000`）。
-  - **原生实况**：采用原生 `MovingPhotoView` + `MovingPhotoViewController` + `MediaAssetManager.loadMovingPhoto`，左上角提供简约 `实况` 状态胶囊与静音按钮，支持直接长按播放/点按切换；对实况预加载做 `220ms` 防抖，主图用 `.alt(...)` 复用封面秒开。
-  - **零延迟居中胶片条**：底部胶片缩略图采用固定尺寸 + GPU `scale` + `thumbUrl` 轻图，主 `Swiper` `onAnimationStart` 实时居中同步；直接在缩略图条左右拖动通过 `contentStartOffset` + `onScrollIndex` 实时无动画切页。
-  - **按需保存、已保存态与配乐**：移除旧“重新缓存沙箱”按钮；`SaveButton` 默认仅保存当前页，旁设 `选存` 多选面板并记录 `savedAssetIndices`；当前页保存成功后主按钮切换为绿色状态胶囊（`已保存这张图片` / `已保存这张实况图` / `已保存该视频`），轻点绿色胶囊可解锁切回 `SaveButton` 重新保存；`onWorkUpdated()` 仅在切换不同 `awemeId` 时重置页码；有图文背景音乐时内置 `AVPlayer` 播放条与 `DocumentViewPicker` 导出 MP3 按钮。
-- **评论与评论图库（`CommentsView.ets` + `CommentImageLightbox`）**：
-  - **左右滑切换子页**：`评论列表` 与 `评论图库` 包裹在带 `EdgeEffect.Spring` + `SwiperNestedScrollMode.SELF_FIRST` 的 `Swiper` 中，支持左右手势互切并在边缘衔接外层 `HdsTabs`。
-  - **按需楼中楼**：进入评论页仅拉取一级评论与回复总数，点击某条评论下方的 `展开 N 条回复 ∨` 才按需分页调用 `/aweme/v1/web/comment/list/reply/`，支持继续加载更多或收起。
-  - **可左右切换的评论大图查看器**：点击评论图库或评论列表图片打开独立全屏组件 `CommentImageLightbox`（挂载于 `Index.ets` 顶层 `zIndex(55)` 避免被悬浮底栏遮挡，系统返回键优先关闭），支持左右滑动浏览全部评论图、双指缩放、双击放大、页码显示与底部单图入相册；评论图库网格与大图保存按钮均同步显示「已存 / 已保存这张图片 / 已保存所选图片」状态并支持点击解锁重存。
-- **下载记录（`HistoryView.ets`）**：去掉大“保存至图库”按钮及冗余沙箱有效状态，直观展示媒体类型、体积、`配乐` 标签、评论数与三态相册状态（`全部已入相册` / `部分入相册 X/Y` / `未入相册`）。
-- **深浅模式（`EntryAbility.ets` + `SettingsView.ets`）**：应用级配置持久化 `themeMode`（`system` / `light` / `dark`），实时同步 `setColorMode`、状态栏前景色与 `$r('app.color.*')` 资源切换。
+### 3. 本地优先存储与实况图（Moving Photo）全链路
+- **冷启动加速与永不过期画廊**：
+  - 数据拆分为轻量索引 `gallery_index.json`（~107KB，不含 `assets[]`）+ 单作品详情 `works/<awemeId>.json`（按需 `<1ms` 水合）+ 本地永久封面 `covers/<awemeId>.jpg`；首屏冷启动 ~82ms。
+  - 默认开启 `解析后自动缓存到本地`（设置页可切换，并提供「一键离线缓存全部未下载作品」），解析即自动后台缓存无水印原图/高码率视频/实况/配乐，彻底消除抖音 CDN 链接过期；同时在画廊卡片上移除了冗余的右下角「已缓存」角标。
+- **纯净媒体过滤与静图纠偏**：`MediaExtractor.ets` 剔除 `.webp` 与带水印 URL（`playwm`），仅保留无水印原生 JPEG 与最高清前 1–2 档视频流；实况视频优先 H.264（`preferH264 = true`）。`MediaDownloadService.ets` 统一将 WebP/HEIC 静图转码为标准 SDR JPEG（`quality: 95`、`PackingDynamicRange.SDR`）并对历史误存缓存自动自愈，解决抖音评论区拒收 `image/webp` 问题。
+- **单文件 60B 实况打包与 10 秒上限无损裁帧（`LivePhotoPacker.ets`）**：
+  - 沙箱单文件 `[JPEG] + [MP4] + [60B ASCII Trailer]`，写入系统相册前拆到 `cacheDir` 通过 `SaveButton` 写入 `PhotoSubtype.MOVING_PHOTO`；
+  - `sanitizeGalleryTitle()` 清洗非法标题并在标题类 `401` 时回退纯 ASCII；
+  - 针对 HarmonyOS `0 < duration ≤ 10s` 校验：轻微超时（`≤ 10.5s` 或视频轨 `≤ 10s` 且总时长 `≤ 11.5s`）在 `moov` 层纯 ArkTS 无损裁帧至 `≤ 10000ms`（必要时 `9900ms` 重试）；长视频自动回退完整 `PhotoType.VIDEO` 写入相册。
+
+### 4. 核心 UI / 交互架构（Lumis 2.0）
+- **3-Tab 极简导航 + 全屏沉浸「漫游」层**：主界面采用 API 26 `HdsTabs`（`0: 画廊 / 1: 评论 / 2: 设置`，原「记录」Tab 退役为设置内「存储与缓存管理」弹窗；`ShareReceiver.ets` 设置跳转同步对齐 `openTab: 2`）。「漫游」（`DouyinFeedView.ets`）保留全部完整功能并作为 `zIndex(30)` 独立全屏层覆盖底栏（从画廊顶栏「漫游」胶囊或长按卡片「从这里开始漫游」进入，顶部极简 `<` 或侧滑退出并完整保留画廊滚动位置），彻底避免嵌套在横向 Tab 容器中与多图横滑抢手势。
+- **评论页缩略图原比例防畸变**：HarmonyOS `Image.sourceSize({ width, height })` 会按指定像素强制非等比拉伸解码，因此评论页顶部封面快切条（`CommentsView.ets`）、单条评论/楼中楼配图与 3 列评论图库（`CommentPanelContent.ets`）全部移除固定正方形/定比 `sourceSize`，改用 `.autoResize(true)` + `.objectFit(ImageFit.Cover)`；单图评论配图按 `img.width / img.height` 真实比例自适应容器（0.58–1.65 限幅）；`MediaUrls.ets` 在宽高未知时回退 `NO_RESIZE` 绝不硬拉正方形。
+- **零残留高速系统直享（`ShareService.ets`）**：严格按原介质分享（视频→MP4、实况→华为 60B 单文件 Moving Photo JPEG、GIF→GIF、静图→JPEG/PNG）；已缓存文件零拷贝 `fileUri` + 零解码 `thumbnailUri` 走 HarmonyOS `ShareKit`（多图批量自动使用 `SharePreviewMode.DEFAULT` 轻量预览并发准备，加速系统分享面板与应用列表浮出）；未缓存文件落 `cacheDir/share_tmp` 并在 `dismiss`/`shareCompleted` +9s、90s 兜底及冷启动自动清空；完全独立于相册保存。
+- **画廊首页（`ParseView.ets`）& 彩色标签系统（`TagManagerSheet.ets`）**：
+  - 6 分类（`全部 / 收藏 / 视频 / 图文 / 实况 / 未存`）× 彩色标签组合筛选，支持 2 列画册 / 3 列纯图切换；长按菜单已移除多余「预览作品」，多图分享明确提示批量项数（非压缩打包，而是系统多文件批量分享）；
+  - iOS 风格 8 枚语义色点 + API 26 原生 `HdsColorPicker`（网格/色谱/滑块 + 常用色持久化）；
+  - 右下悬浮快捷粘贴胶囊采用高不透明磨砂底（`rgba(...,0.95)` + `BlurStyle.COMPONENT_THICK`）配高对比 `#0A59F7` 安全控件 `PasteButton`，彻底避免背景卡片文字透底干扰。
+- **一级「漫游」Tab（`DouyinFeedView.ets`）**：
+  - 进入自动隐底栏实现真全屏铺满，顶部左上角提供半透玻璃返回钮；**双击画面 = 收藏**（触点 120Hz 弹簧红心），**长按边缘 = 2.0× 倍速**，图文实况内联播放；
+  - 点评论弹出抖音式 66% 底部磨砂半屏抽屉，上方视频平滑缩至 34% 并继续播放；AVPlayer `videoScaleType` 在 `prepared` 态设置。
+- **防风控评论系统（`DouyinWebBridge.ets` + `CommentPanelContent.ets` + `CommentsView.ets`）**：
+  - 单次请求固定 1 页 20 条，`LazyForEach` 虚拟化 + 触底按需翻页；`runWithCommentGuard` 串行队列（并发=1、1.2–2.4s 随机抖动、60s 上限 12 次、20s 冷却熔断）+ 30 作品 / 24h 磁盘共享缓存。
+- **媒体查看器（`MediaViewerSheet.ets`）& 设置/存储（`SettingsView.ets` + `StorageManageSheet.ets`）**：
+  - 顶栏作者胶囊自适应省略（`layoutWeight(1)`），确保 `[1/N]`、收藏、标签与**「评论」按钮**永不溢出；多图底栏将**「选存」置于缩略图行左侧**、**分辨率置于左下角**、右侧保留分享与保存；
+  - 缩略图采用专用 144px 解码上限（`filmstripSourceSize`）+ 拖动期 55ms 节流合并同步 + 停滑后才触发实况加载 + 本地图片消除双层重复解码 + 去除 240ms 人为延迟，弹窗浮出与缩略图拖滑达 120fps 顺滑体验。
+
+### 5. 6 款画册光影质感与原生 120Hz 双弹簧物理
+沉淀在 [ThemeAndSpring.ets](entry/src/main/ets/utils/ThemeAndSpring.ets) 与 [SpringPaperEffects.ets](entry/src/main/ets/components/SpringPaperEffects.ets)：
+- **6 款画册光影质感（`GalleryAmbientTheme`）**：
+  - 在 **设置 → 外观与光影 → 画册光影质感** 2×3 卡片阵中选择：**晴空纯净**（现代雾蓝）、**棉纸暖白**（杏青双角宣纸光）、**雾霭青瓷**（宋瓷冰青冷玉）、**晚樱柔粉**（暮樱丝绸香槟霞）、**暮林松影**（晨雾苔绿麦穗光）、**月光石板**（北欧银蓝美术馆）；全部采用原生静态 GPU 多层 `radialGradient`（静止 0% 空转），联动全应用底色、卡片半透、细线边框、墨色与底栏遮罩；深色模式、查看器与「漫游」始终保持纯色零偏色画布。
+- **双弹簧物理模式（`MotionSpringStyle`）**：
+  - 在 **设置 → 外观与光影 → 交互弹簧物理** 随时切换 **灵动轻弹**（欠阻尼弹性微回弹）与 **线性弹簧**（临界阻尼平滑直达、零回弹晃动），即时同步覆盖 `SpringTouchCard`、所有 `Swiper`、`LiquidGlassSegmentBar` 与弹窗/抽屉转场。
 
 ---
 
 ## 四、编译、真机部署与调试 SOP
 
-> **Shell 注意事项**：本机默认终端为 **Windows PowerShell 5.1**，不支持 `&&`，命令拼接请统一用 `;`。
+> **Shell 注意事项**：本机默认终端为 **Windows PowerShell 5.1**，不支持 `&&` / `||`，命令拼接统一用 `;`；且 `devecocli` 会将部分常规信息输出到 stderr，在 PowerShell 5.1 下直接调用易误触发错误中断，务必通过 `cmd /c` 重定向日志。
 
-### 1. 编译 HAP 包
+### 1. 编译签名 HAP 包
 ```powershell
-Push-Location "C:\Workspace\CodeApply\shiguangying-harmony"
-try {
-    devecocli build
-} finally {
-    Pop-Location
-}
+Set-Location "C:\Workspace\CodeApply\shiguangying-harmony"
+cmd /c "devecocli build > build.log 2>&1"
+$LASTEXITCODE
+Get-Content build.log -Tail 40
 ```
 编译产物：`C:\Workspace\CodeApply\shiguangying-harmony\entry\build\default\outputs\default\entry-default-signed.hap`
 
 ### 2. 无线调试连接、安装、拉起与抓日志
-> **注意**：直接调用 SDK 的 `hdc.exe`（不要使用 `devecocli device`/`run`），且无线调试易断开，每条命令前建议附带 `tconn`。将 `<PORT>` 替换为手机无线调试当前端口（最近一次使用为 `192.168.3.4:44487`）。
+> **注意**：直接调用 SDK 的 `hdc.exe`（路径已迁至 `C:\Program Files\Huawei\DevEco Studio\...`），不要用 `devecocli device`/`run`；无线调试易断开，每组命令前建议先执行 `tconn`。将 `<PORT>` 替换为手机当前无线调试端口（最近一次使用为 `192.168.3.4:44487`）。若手机处于锁屏状态，`aa start` 会返回错误码 `10106102`，此时请勿循环重试，提示用户解锁即可。
 
 ```powershell
-$hdc = "C:\Tools\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe"
+$hdc = "C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe"
 $t = "192.168.3.4:<PORT>"
 & $hdc tconn $t
 & $hdc -t $t install -r "C:\Workspace\CodeApply\shiguangying-harmony\entry\build\default\outputs\default\entry-default-signed.hap"
@@ -145,27 +172,36 @@ $t = "192.168.3.4:<PORT>"
 & $hdc -t $t shell aa start -a EntryAbility -b com.mochasu.douyindownloader
 Start-Sleep -Seconds 3
 & $hdc -t $t shell "pidof com.mochasu.douyindownloader"
-& $hdc -t $t shell "hilog -x | grep -iE 'DouyinBridge|DouyinMedia|DouyinTabs|JS_ERROR|RuntimeError' | tail -n 30"
+& $hdc -t $t shell "hilog -x | grep -iE 'DouyinBridge|DouyinMedia|DouyinTabs|DouyinFeed|ShareAbility|ShareReceiver|JS_ERROR|RuntimeError' | tail -n 30"
 ```
 
-### 3. 截屏排查 UI
+### 3. 截屏与 UI 布局树排查
 ```powershell
 & $hdc -t $t shell "snapshot_display -f /data/local/tmp/check.jpeg"
 & $hdc -t $t file recv /data/local/tmp/check.jpeg ".\check.jpeg"
 & $hdc -t $t shell "rm -f /data/local/tmp/check.jpeg"
+# 如需读取控件坐标树（避免在用户正在操作手机时注入 uitest 点击）：
+& $hdc -t $t shell "uitest dumpLayout -p /data/local/tmp/layout.json"
+& $hdc -t $t file recv /data/local/tmp/layout.json ".\layout.json"
 ```
 
 ---
 
-## 五、后续可推进方向
+## 五、版本演进与后续可推进方向
 
-> **2026-12-03 性能/UX 大改**：涉及启动遮罩、解析提速、查看器懒加载/缩放、选存、清除入库记录、大图黑白背景、画廊 LazyForEach。每项的思路、改动的文件、已验证和未验证项见 [OPTIMIZATION_NOTES_2026-12-03.md](OPTIMIZATION_NOTES_2026-12-03.md)。
+### 近期已交付里程碑（已推送 `origin/main`）
+- **`6cc795c`（2026-12-03）**：本地优先拆分存储、自动后台离线缓存、无水印高码率过滤、`AVPlayer + XComponent` 查看器重构、AssetStoreKit 加密 Cookie、画廊首页升级与冷启动优化（详见 [OPTIMIZATION_NOTES_2026-12-03.md](OPTIMIZATION_NOTES_2026-12-03.md)）。
+- **`2f924ad`（2026-12-05）**：新增 `ShareExtensionAbility`（抖音系统分享原地静默解析并自动关窗回抖音、冷启动 3 次自动重试防 403/Failed to fetch）、修复单/多图缩放与逐页动态分辨率、移除画廊右下角「已缓存」角标。
+- **`0e8155c`（2026-12-06）**：新增全屏沉浸「刷抖音模式」（覆盖隐藏底部 Tab 栏、视频/图文配乐单击暂停、多图横滑防串页、状态栏文字自适应）、可选「棉纸暖白（Paper）」画册光影主题、原生 120Hz 欠阻尼弹簧物理（卡片 3D 按压回弹 + 全局非对称转场）、柔和切页曲线、记录页三分类左右滑与「多选」按钮防截断修复。
 
-- 实操验收本轮改动：重新保存此前作品的静图与实况图并验证在抖音评论区可正常上传；验证评论区列表/图库左右滑切换、图库大图左右滑动查看及保存后绿色「已保存这张图片/实况图」状态切换与点击重存。确认无误后将本次改动提交并推送至 `origin/main`（切勿提交 `build-profile.json5`）。
-- 可拓展功能：合集/音乐页专属入口优化、离线单文件实况导入相册工具、作品本地排序（按点赞/发布时间/入库时间）。
+- **`Lumis 2.0`（2026-12-10）**：精简底栏为 3-Tab（`画廊 / 评论 / 设置`）并将原「记录」Tab 重构为设置内 `StorageManageSheet`；新增零残留高速原介质系统直享 `ShareService`；新增画廊彩色标签系统（8 预设 + API 26 `HdsColorPicker`）；完善全屏沉浸「漫游」层（双击收藏红心、长按 2× 倍速、内联实况、`RoamGallerySwiper` 多图顺滑横滑、抖音式底部半屏评论抽屉与无框排版顶栏）；重构防风控单页评论引擎 + 30 作品磁盘缓存 + `LazyForEach` + 原比例评论配图；新增 6 款画册光影质感与线性/灵动双弹簧物理，优化大图预览页布局与 120fps 缩略图、180ms 极速冷启动。
+
+### 后续可推进方向
+- 合集 / 音乐页专属解析入口优化与离线单文件实况导入相册工具。
+- 若继续维护 Git 仓库，注意每次提交前执行 `git checkout -- oh-package-lock.json5` 丢弃构建工具偶发写入的 `addonSdk: false` 锁文件噪音，且**永远不要改动或提交 `build-profile.json5`**。
 
 ---
 
 ## 六、新对话开场白模板（可直接复制发给新对话）
 
-> 请将工作目录锁定在独立鸿蒙项目 `C:\Workspace\CodeApply\shiguangying-harmony`，先阅读根目录的 [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) 了解架构、构建与调试规范，不要改动或提交 `build-profile.json5`。手机无线调试端口是 `192.168.3.4:<PORT>`，我们这次要做的任务是：……
+> 请将工作目录锁定在独立鸿蒙项目 `C:\Workspace\CodeApply\shiguangying-harmony`，先阅读根目录的 [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) 了解最新架构、编译与真机调试规范，不要改动或提交 `build-profile.json5`。手机无线调试端口是 `192.168.3.4:<PORT>`，我们这次要做的任务是：……

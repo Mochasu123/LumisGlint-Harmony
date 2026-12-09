@@ -25,22 +25,37 @@ const DOMAIN = 0x0000;
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
 
-  private loadSavedThemePrefs(): [string, boolean] {
+  private loadSavedThemePrefs(): [string, string, string] {
     try {
       const target = `${this.context.filesDir}/app_prefs.json`;
       if (!fs.accessSync(target)) {
-        return ['system', false];
+        return ['system', 'sky', 'bouncy'];
       }
       const raw = fs.readTextSync(target);
       const obj = JSON.parse(raw) as Record<string, Object>;
       const modeRaw = typeof obj['themeMode'] === 'string' ? (obj['themeMode'] as string) : 'system';
       const mode = (modeRaw === 'light' || modeRaw === 'dark') ? modeRaw : 'system';
-      const paperGlow = obj['paperGlow'] === true;
-      return [mode, paperGlow];
+      const gtRaw = typeof obj['galleryTheme'] === 'string' ? (obj['galleryTheme'] as string) : '';
+      let galleryTheme = 'sky';
+      if (
+        gtRaw === 'sky' ||
+        gtRaw === 'paper' ||
+        gtRaw === 'celadon' ||
+        gtRaw === 'blossom' ||
+        gtRaw === 'sage' ||
+        gtRaw === 'slate'
+      ) {
+        galleryTheme = gtRaw;
+      } else if (obj['paperGlow'] === true) {
+        galleryTheme = 'paper';
+      }
+      const motionRaw = typeof obj['motionStyle'] === 'string' ? (obj['motionStyle'] as string) : 'bouncy';
+      const motionStyle = motionRaw === 'linear' ? 'linear' : 'bouncy';
+      return [mode, galleryTheme, motionStyle];
     } catch {
       // default to system
     }
-    return ['system', false];
+    return ['system', 'sky', 'bouncy'];
   }
 
   private applyAppColorMode(themeMode: string): void {
@@ -60,15 +75,18 @@ export default class EntryAbility extends UIAbility {
   private syncThemeFromColorMode(colorMode: ConfigurationConstant.ColorMode | undefined): void {
     const isDark = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate('isDarkMode', isDark);
-    const paperGlowPref = AppStorage.get<boolean>('paperGlowPref') === true;
-    AppStorage.setOrCreate('paperThemeActive', !isDark && paperGlowPref);
+    const prefTheme = AppStorage.get<string>('galleryThemePref') ?? 'sky';
+    const hasAmbient = prefTheme !== 'sky';
+    AppStorage.setOrCreate('paperGlowPref', hasAmbient);
+    AppStorage.setOrCreate('paperThemeActive', !isDark && hasAmbient);
+    AppStorage.setOrCreate('galleryThemeId', isDark ? 'sky' : prefTheme);
     if (this.mainWindow) {
       try {
         void this.mainWindow.setWindowSystemBarProperties({
           statusBarColor: '#00000000',
-          statusBarContentColor: isDark ? '#FFFFFF' : (paperGlowPref ? '#24201C' : '#111827'),
+          statusBarContentColor: isDark ? '#FFFFFF' : (hasAmbient ? '#24201C' : '#111827'),
           navigationBarColor: '#00000000',
-          navigationBarContentColor: isDark ? '#FFFFFF' : (paperGlowPref ? '#24201C' : '#111827'),
+          navigationBarContentColor: isDark ? '#FFFFFF' : (hasAmbient ? '#24201C' : '#111827'),
         });
       } catch {
         // ignore if window already destroyed
@@ -143,7 +161,9 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     const saved = this.loadSavedThemePrefs();
-    AppStorage.setOrCreate('paperGlowPref', saved[1]);
+    AppStorage.setOrCreate('galleryThemePref', saved[1]);
+    AppStorage.setOrCreate('paperGlowPref', saved[1] !== 'sky');
+    AppStorage.setOrCreate('motionStyle', saved[2]);
     this.applyAppColorMode(saved[0]);
     this.syncThemeFromColorMode(this.context.config?.colorMode);
     this.handleIncomingShareWant(want);

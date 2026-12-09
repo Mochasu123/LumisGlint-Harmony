@@ -1,37 +1,40 @@
 import {
-  PAPER_BG_BASE,
-  PAPER_BG_BOTTOM,
-  PAPER_BG_TOP,
-  SPRING_CARD_PRESS,
-  SPRING_CARD_RELEASE,
+  GalleryAmbientPalette,
+  activeCardPressCurve,
+  activeCardReleaseCurve,
+  getAmbientPalette,
 } from '../utils/ThemeAndSpring';
 
 /**
- * Static native "棉纸暖白 (Paper)" ambient backdrop:
- * Cotton-rag ivory base (#F7F2E8) + top-left apricot diffused light (#F0D1B4)
- * + bottom-right misty celadon glow (#CDDEDC) + soft warm sand bloom (#E4D5C0).
+ * Static native Gallery Ambient Light backdrop supporting all curated light palettes
+ * (棉纸暖白 / 雾霭青瓷 / 晚樱柔粉 / 暮林松影 / 月光石板).
  * Rendered via native GPU gradients with 0% idle CPU/battery overhead.
  */
 @Component
 export struct PaperAmbientBackdrop {
+  @StorageProp('galleryThemeId') galleryThemeId: string = 'paper';
   @State private glowRadius: number = 340;
+
+  private palette(): GalleryAmbientPalette {
+    return getAmbientPalette(this.galleryThemeId);
+  }
 
   build() {
     Stack() {
-      // Base cotton-rag paper vertical tone
+      // Base vertical paper/mineral tone
       Column()
         .width('100%')
         .height('100%')
         .linearGradient({
           direction: GradientDirection.Bottom,
           colors: [
-            [PAPER_BG_TOP, 0.0],
-            [PAPER_BG_BASE, 0.52],
-            [PAPER_BG_BOTTOM, 1.0],
+            [this.palette().bgTop, 0.0],
+            [this.palette().bgBase, 0.52],
+            [this.palette().bgBottom, 1.0],
           ],
         })
 
-      // Top-left warm apricot diffused window light (#F0D1B4)
+      // Top-left diffused window light bloom
       Column()
         .width('100%')
         .height('100%')
@@ -39,13 +42,13 @@ export struct PaperAmbientBackdrop {
           center: ['14%', '11%'],
           radius: Math.round(this.glowRadius * 1.05),
           colors: [
-            ['rgba(240, 209, 180, 0.54)', 0.0],
-            ['rgba(240, 209, 180, 0.22)', 0.44],
-            ['rgba(240, 209, 180, 0.0)', 1.0],
+            [this.palette().glowA, 0.0],
+            [this.palette().glowAMid, 0.44],
+            ['rgba(255, 255, 255, 0.0)', 1.0],
           ],
         })
 
-      // Bottom-right misty celadon-teal ambient balance (#CDDEDC)
+      // Bottom-right secondary counter-balance ambient bloom
       Column()
         .width('100%')
         .height('100%')
@@ -53,13 +56,13 @@ export struct PaperAmbientBackdrop {
           center: ['88%', '76%'],
           radius: Math.round(this.glowRadius * 1.02),
           colors: [
-            ['rgba(205, 222, 220, 0.58)', 0.0],
-            ['rgba(205, 222, 220, 0.22)', 0.46],
-            ['rgba(205, 222, 220, 0.0)', 1.0],
+            [this.palette().glowB, 0.0],
+            [this.palette().glowBMid, 0.46],
+            ['rgba(255, 255, 255, 0.0)', 1.0],
           ],
         })
 
-      // Upper-right subtle warm linen highlight (#E4D5C0)
+      // Upper-right subtle highlight sheen
       Column()
         .width('100%')
         .height('100%')
@@ -67,8 +70,8 @@ export struct PaperAmbientBackdrop {
           center: ['90%', '26%'],
           radius: Math.round(this.glowRadius * 0.72),
           colors: [
-            ['rgba(228, 213, 192, 0.34)', 0.0],
-            ['rgba(228, 213, 192, 0.0)', 1.0],
+            [this.palette().glowC, 0.0],
+            ['rgba(255, 255, 255, 0.0)', 1.0],
           ],
         })
     }
@@ -85,14 +88,13 @@ export struct PaperAmbientBackdrop {
 }
 
 /**
- * Underdamped 3D spring touch container for gallery cards:
- * - Press: responsive tactile dip + subtle 3D micro-tilt toward thumb (perspective 900).
+ * Spring 3D touch container for gallery cards:
+ * - Respects user's MotionSpringStyle ('bouncy' underdamped rebound vs 'linear' crisp critically-damped settle).
  * - Scroll guard: releases cleanly if finger drifts > 14vp so Grid/Swiper scrolling never sticks.
- * - Release: native 120Hz underdamped spring rebound (slight elastic overshoot + smooth settle).
- * - Rest: 0% CPU/GPU idle usage, zero competing clickEffect/CSS transitions.
  */
 @Component
 export struct SpringTouchCard {
+  @StorageProp('motionStyle') motionStyle: string = 'bouncy';
   @BuilderParam content: () => void = this.defaultContent;
 
   @State private cardScale: number = 1.0;
@@ -120,7 +122,7 @@ export struct SpringTouchCard {
     const ry = nx * 5.8;
     const mag = Math.sqrt(rx * rx + ry * ry);
 
-    this.getUIContext().animateTo({ curve: SPRING_CARD_PRESS }, () => {
+    this.getUIContext().animateTo({ curve: activeCardPressCurve(this.motionStyle) }, () => {
       this.cardScale = 0.958;
       this.liftY = 2.5;
       if (mag > 0.12) {
@@ -138,7 +140,7 @@ export struct SpringTouchCard {
       return;
     }
     this.pressed = false;
-    this.getUIContext().animateTo({ curve: SPRING_CARD_RELEASE }, () => {
+    this.getUIContext().animateTo({ curve: activeCardReleaseCurve(this.motionStyle) }, () => {
       this.cardScale = 1.0;
       this.liftY = 0;
       this.tiltAngle = 0;

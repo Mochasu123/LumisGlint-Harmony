@@ -87,6 +87,11 @@ export class DouyinWebBridge {
   private savedCookieMap: Map<string, string> = new Map();
   private captchaListener: ((visible: boolean) => void) | null = null;
   private activeCaptchaReqId: string = '';
+  // Anti-ban comment pacing & circuit-breaker state
+  private commentSerialChain: Promise<void> = Promise.resolve();
+  private lastCommentReqAt: number = 0;
+  private commentReqTimestamps: number[] = [];
+  private commentCooldownUntil: number = 0;
 
   static getInstance(): DouyinWebBridge {
     if (!DouyinWebBridge.instance) {
@@ -1292,88 +1297,151 @@ export class DouyinWebBridge {
     return works;
   }
 
+  /**
+   * Anti-ban comment guard:
+   * - Strictly serializes comment & reply API requests (concurrency = 1).
+   * - Injects human-like jitter (1200-2400ms) between consecutive comment calls (0ms on idle first hit).
+   * - Enforces a soft sliding-window cap (12 requests / 60s) and a 20s circuit breaker on risk signals.
+   */
+  private async runWithCommentGuard<T>(task: () => Promise<T>, onBlocked: (msg: string) => T): Promise<T> {
+    let resultHolder: T | null = null;
+    const nextRun = this.commentSerialChain.then(async () => {
+      const now = Date.now();
+      if (now < this.commentCooldownUntil) {
+        const remainSec = Math.max(1, Math.ceil((this.commentCooldownUntil - now) / 1000));
+        resultHolder = onBlocked(`接口保护冷却中，请 ${remainSec} 秒后再试`);
+        return;
+      }
+      const cutoff = now - 60000;
+      const recent: number[] = [];
+      for (let i = 0; i < this.commentReqTimestamps.length; i++) {
+        if (this.commentReqTimestamps[i] > cutoff) {
+          recent.push(this.commentReqTimestamps[i]);
+        }
+      }
+      this.commentReqTimestamps = recent;
+      if (this.commentReqTimestamps.length >= 12) {
+        resultHolder = onBlocked('为保护账号安全已放慢评论加载节奏，请稍候片刻再拉取更多');
+        return;
+      }
+      if (this.lastCommentReqAt > 0) {
+        const elapsed = now - this.lastCommentReqAt;
+        const minGap = 1200 + Math.floor(Math.random() * 1200);
+        if (elapsed < minGap) {
+          await this.sleepMs(minGap - elapsed);
+        }
+      }
+      const reqNow = Date.now();
+      this.lastCommentReqAt = reqNow;
+      this.commentReqTimestamps.push(reqNow);
+      resultHolder = await task();
+    });
+    this.commentSerialChain = nextRun.then(() => undefined).catch(() => undefined);
+    await nextRun;
+    return resultHolder as T;
+  }
+
+  /**
+   * Fetches strictly ONE page of comments (`count = 20`) through the anti-ban guard.
+   * Replaces multi-page burst loops so initial load returns in ~350ms with human-like traffic.
+   */
+  async getAwemeCommentsPage(
+    awemeId: string,
+    cursor: number = 0,
+    count: number = 20
+  ): Promise<CommentsLoadResult> {
+    return await this.runWithCommentGuard<CommentsLoadResult>(
+      async (): Promise<CommentsLoadResult> => {
+        const safeCount = Math.max(5, Math.min(20, count));
+        const resp = await this.fetchJsonDetailed('/aweme/v1/web/comment/list/', {
+          'aweme_id': awemeId,
+          'cursor': String(Math.max(0, cursor)),
+          'count': String(safeCount),
+          'item_type': '0',
+          'insert_ids': '',
+          'whale_cut_token': '',
+          'cut_version': '1',
+          'rcFT': '',
+        });
+        const data = resp.data;
+        const keys = Object.keys(data);
+        const result = new CommentsLoadResult();
+        result.awemeId = awemeId;
+        result.cachedAt = Date.now();
+
+        if (keys.length === 0) {
+          result.complete = false;
+          result.hasMore = false;
+          result.warning = `评论接口返回空响应（${resp.errorMsg || '可能需要登录 Cookie'}）`;
+          if (resp.httpStatus === 403 || resp.errorMsg === 'CAPTCHA_CANCELLED') {
+            this.commentCooldownUntil = Date.now() + 20000;
+          }
+          return result;
+        }
+        const statusCode = getNumber(data, 'status_code', 0);
+        if (statusCode !== 0) {
+          result.complete = false;
+          result.hasMore = false;
+          result.warning = `评论接口异常 status_code=${statusCode}`;
+          this.commentCooldownUntil = Date.now() + 20000;
+          return result;
+        }
+
+        const rawComments: Object[] = [];
+        const seen = new Set<string>();
+        const items = getNestedArray(data, 'comments');
+        for (let i = 0; i < items.length; i++) {
+          const cRec = asRecord(items[i]);
+          if (!cRec) {
+            continue;
+          }
+          const cid = getString(cRec, 'cid') || getString(cRec, 'comment_id');
+          if (cid && seen.has(cid)) {
+            continue;
+          }
+          if (cid) {
+            seen.add(cid);
+          }
+          rawComments.push(cRec);
+        }
+
+        const extracted = extractCommentsAndImages(rawComments);
+        let voiceCount = 0;
+        for (let i = 0; i < extracted[0].length; i++) {
+          if (extracted[0][i].hasAudio) {
+            voiceCount += 1;
+          }
+        }
+        const hasMoreFlag = getBool(data, 'has_more', false);
+        const nextCursor = getNumber(data, 'cursor', cursor + rawComments.length);
+        result.comments = extracted[0];
+        result.images = extracted[1];
+        result.voiceCount = voiceCount;
+        result.hasMore = hasMoreFlag && items.length > 0 && nextCursor !== cursor;
+        result.nextCursor = nextCursor;
+        result.complete = !result.hasMore;
+        return result;
+      },
+      (blockedMsg: string): CommentsLoadResult => {
+        const limited = new CommentsLoadResult();
+        limited.awemeId = awemeId;
+        limited.complete = false;
+        limited.hasMore = true;
+        limited.nextCursor = cursor;
+        limited.rateLimited = true;
+        limited.warning = blockedMsg;
+        return limited;
+      }
+    );
+  }
+
+  /** Backward-compatible entry point; strictly fetches a single guarded page (20 comments). */
   async getAwemeComments(
     awemeId: string,
     _includeReplies: boolean = false,
-    maxComments: number = 100
+    maxComments: number = 20
   ): Promise<CommentsLoadResult> {
-    const rawComments: Object[] = [];
-    const seen = new Set<string>();
-    let cursor = 0;
-    let complete = true;
-    let warning = '';
-    let guard = 0;
-
-    while (guard < 10 && rawComments.length < maxComments) {
-      guard += 1;
-      const resp = await this.fetchJsonDetailed('/aweme/v1/web/comment/list/', {
-        'aweme_id': awemeId,
-        'cursor': String(cursor),
-        'count': '20',
-        'item_type': '0',
-        'insert_ids': '',
-        'whale_cut_token': '',
-        'cut_version': '1',
-        'rcFT': '',
-      });
-      const data = resp.data;
-      const keys = Object.keys(data);
-      if (keys.length === 0) {
-        complete = false;
-        warning = `评论接口返回空响应（${resp.errorMsg || '可能需要登录 Cookie'}）`;
-        break;
-      }
-      const statusCode = getNumber(data, 'status_code', 0);
-      if (statusCode !== 0) {
-        complete = false;
-        warning = `评论接口异常 status_code=${statusCode}`;
-        break;
-      }
-
-      const items = getNestedArray(data, 'comments');
-      for (let i = 0; i < items.length; i++) {
-        const cRec = asRecord(items[i]);
-        if (!cRec) {
-          continue;
-        }
-        const cid = getString(cRec, 'cid') || getString(cRec, 'comment_id');
-        if (cid && seen.has(cid)) {
-          continue;
-        }
-        if (cid) {
-          seen.add(cid);
-        }
-        rawComments.push(cRec);
-        if (rawComments.length >= maxComments) {
-          break;
-        }
-      }
-
-      if (items.length === 0 || !getBool(data, 'has_more', false)) {
-        break;
-      }
-      const nextCursor = getNumber(data, 'cursor', 0);
-      if (nextCursor === cursor) {
-        break;
-      }
-      cursor = nextCursor;
-    }
-
-    const extracted = extractCommentsAndImages(rawComments);
-    let voiceCount = 0;
-    for (let i = 0; i < extracted[0].length; i++) {
-      if (extracted[0][i].hasAudio) {
-        voiceCount += 1;
-      }
-    }
-    const result = new CommentsLoadResult();
-    result.awemeId = awemeId;
-    result.comments = extracted[0];
-    result.images = extracted[1];
-    result.voiceCount = voiceCount;
-    result.complete = complete;
-    result.warning = warning;
-    return result;
+    return await this.getAwemeCommentsPage(awemeId, 0, Math.min(20, Math.max(5, maxComments)));
   }
 
   async getCommentReplies(
@@ -1382,45 +1450,59 @@ export class DouyinWebBridge {
     cursor: number = 0,
     count: number = 20
   ): Promise<CommentRepliesResult> {
-    const out = new CommentRepliesResult();
     if (!awemeId || !commentId) {
-      out.errorMsg = '缺少作品或评论标识';
-      return out;
+      const empty = new CommentRepliesResult();
+      empty.errorMsg = '缺少作品或评论标识';
+      return empty;
     }
-    const resp = await this.fetchJsonDetailed('/aweme/v1/web/comment/list/reply/', {
-      'item_id': awemeId,
-      'comment_id': commentId,
-      'cursor': String(cursor),
-      'count': String(count),
-    });
-    const keys = Object.keys(resp.data);
-    if (keys.length === 0) {
-      out.errorMsg = resp.errorMsg || '未获取到楼中楼回复';
-      return out;
-    }
-    const statusCode = getNumber(resp.data, 'status_code', 0);
-    if (statusCode !== 0) {
-      out.errorMsg = `回复接口异常 status_code=${statusCode}`;
-      return out;
-    }
-    const items = getNestedArray(resp.data, 'comments');
-    for (let i = 0; i < items.length; i++) {
-      const rRec = asRecord(items[i]);
-      if (!rRec) {
-        continue;
+    return await this.runWithCommentGuard<CommentRepliesResult>(
+      async (): Promise<CommentRepliesResult> => {
+        const out = new CommentRepliesResult();
+        const resp = await this.fetchJsonDetailed('/aweme/v1/web/comment/list/reply/', {
+          'item_id': awemeId,
+          'comment_id': commentId,
+          'cursor': String(cursor),
+          'count': String(Math.min(20, Math.max(5, count))),
+        });
+        const keys = Object.keys(resp.data);
+        if (keys.length === 0) {
+          out.errorMsg = resp.errorMsg || '未获取到楼中楼回复';
+          if (resp.httpStatus === 403 || resp.errorMsg === 'CAPTCHA_CANCELLED') {
+            this.commentCooldownUntil = Date.now() + 20000;
+          }
+          return out;
+        }
+        const statusCode = getNumber(resp.data, 'status_code', 0);
+        if (statusCode !== 0) {
+          out.errorMsg = `回复接口异常 status_code=${statusCode}`;
+          this.commentCooldownUntil = Date.now() + 20000;
+          return out;
+        }
+        const items = getNestedArray(resp.data, 'comments');
+        for (let i = 0; i < items.length; i++) {
+          const rRec = asRecord(items[i]);
+          if (!rRec) {
+            continue;
+          }
+          const replyItem: CommentItem = extractCommentItem(rRec, `${commentId}_r${cursor}_${i}`);
+          out.replies.push(replyItem);
+          if (replyItem.hasAudio) {
+            out.voiceCount += 1;
+          }
+          for (let j = 0; j < replyItem.images.length; j++) {
+            const rImg: CommentImageItem = replyItem.images[j];
+            out.images.push(rImg);
+          }
+        }
+        out.nextCursor = getNumber(resp.data, 'cursor', cursor + out.replies.length);
+        out.hasMore = getBool(resp.data, 'has_more', false);
+        return out;
+      },
+      (blockedMsg: string): CommentRepliesResult => {
+        const limited = new CommentRepliesResult();
+        limited.errorMsg = blockedMsg;
+        return limited;
       }
-      const replyItem: CommentItem = extractCommentItem(rRec, `${commentId}_r${cursor}_${i}`);
-      out.replies.push(replyItem);
-      if (replyItem.hasAudio) {
-        out.voiceCount += 1;
-      }
-      for (let j = 0; j < replyItem.images.length; j++) {
-        const rImg: CommentImageItem = replyItem.images[j];
-        out.images.push(rImg);
-      }
-    }
-    out.nextCursor = getNumber(resp.data, 'cursor', cursor + out.replies.length);
-    out.hasMore = getBool(resp.data, 'has_more', false);
-    return out;
+    );
   }
 }

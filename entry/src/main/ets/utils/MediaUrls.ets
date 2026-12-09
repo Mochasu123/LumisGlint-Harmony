@@ -32,7 +32,11 @@ export function cleanImageUrl(asset: MediaAssetItem): string {
   return asset.thumbUrl;
 }
 
-/** Aspect-preserving decode size whose longest side is <= maxSidePx. */
+/**
+ * Aspect-preserving decode size whose longest side is <= maxSidePx.
+ * IMPORTANT: When natural width/height is unknown, return NO_RESIZE so ArkUI's `.autoResize(true)`
+ * downscales while strictly preserving the original aspect ratio (never stretches into a square!).
+ */
 export function fitSourceSize(width: number, height: number, maxSidePx: number): ImageSourceSize {
   if (!(width > 0) || !(height > 0)) {
     return NO_RESIZE;
@@ -48,14 +52,19 @@ export function fitSourceSize(width: number, height: number, maxSidePx: number):
   };
 }
 
-/** Small thumbnail decode size (shared by filmstrip, select grid and progressive placeholder so the memory cache hits). */
+/** Tiny 144px aspect-preserving decode cap for 42vp viewer filmstrip tiles. */
+export function filmstripSourceSize(asset: MediaAssetItem): ImageSourceSize {
+  return fitSourceSize(asset.width, asset.height, 144);
+}
+
+/** Small aspect-preserving thumbnail decode size. */
 export function thumbSourceSize(asset: MediaAssetItem): ImageSourceSize {
   return fitSourceSize(asset.width, asset.height, 300);
 }
 
 /** Full-screen decode cap (keeps 4K originals from stalling the UI thread on decode). */
 export function viewerSourceSize(asset: MediaAssetItem): ImageSourceSize {
-  return fitSourceSize(asset.width, asset.height, 2560);
+  return fitSourceSize(asset.width, asset.height, 2160);
 }
 
 /**

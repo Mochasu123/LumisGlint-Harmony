@@ -440,6 +440,11 @@ export function extractCommentItem(commentRec: Record<string, Object>, fallbackI
   item.timeText = item.createTime > 0 ? formatTimestamp(item.createTime) : '';
   item.ipLabel = getString(commentRec, 'ip_label');
   item.diggCount = getNumber(commentRec, 'digg_count', 0);
+  item.authorLiked =
+    getNumber(commentRec, 'is_author_digged', 0) > 0 ||
+    commentRec['is_author_digged'] === true;
+  item.authorPinned = getNumber(commentRec, 'stick_position', 0) > 0;
+  item.labelText = getString(commentRec, 'label_text');
   item.hasAudio =
     getNestedRecord(commentRec, 'audio') !== null ||
     getNestedRecord(commentRec, 'voice') !== null;

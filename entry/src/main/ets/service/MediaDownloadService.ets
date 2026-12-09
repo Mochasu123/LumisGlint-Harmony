@@ -1280,4 +1280,90 @@ export class MediaDownloadService {
     }
     return deleted;
   }
+
+  /** Magic-byte extension probe exposed for accurate UTD matching during system share. */
+  detectImageExtPublic(filePath: string): string {
+    return this.detectImageExtFromFile(filePath);
+  }
+
+  /**
+   * Downloads a single work asset into an ephemeral directory (e.g. `cacheDir/share_tmp`)
+   * without mutating `work.downloaded` or writing into permanent sandbox storage.
+   */
+  async downloadSingleAssetToTempDir(
+    asset: MediaAssetItem,
+    tempDir: string,
+    prefix: string
+  ): Promise<string> {
+    this.ensureDir(tempDir);
+    const safePrefix = sanitizeFileName(prefix || 'share', 36);
+    if (asset.kind === 'video') {
+      const vidPath = `${tempDir}/${safePrefix}.mp4`;
+      const ok = await this.downloadUrlToFile(asset.videoUrls, vidPath, true);
+      return ok ? vidPath : '';
+    }
+    if (asset.kind === 'live_photo') {
+      return await this.downloadSingleFileLivePhoto(
+        asset.imageUrls,
+        asset.videoUrls,
+        `${tempDir}/${safePrefix}`
+      );
+    }
+    return await this.downloadImageToFile(asset.imageUrls, `${tempDir}/${safePrefix}`, true);
+  }
+
+  /**
+   * Downloads a single comment image (static, GIF, or 60B live photo) into an ephemeral
+   * directory for zero-residue system sharing.
+   */
+  async downloadCommentImageToTempDir(
+    item: CommentImageItem,
+    tempDir: string
+  ): Promise<string> {
+    this.ensureDir(tempDir);
+    const safePrefix = sanitizeFileName(`cmt_${item.key || Date.now()}`, 36);
+    if (item.isLive && item.liveVideoUrls.length > 0) {
+      return await this.downloadSingleFileLivePhoto(
+        item.originUrls,
+        item.liveVideoUrls,
+        `${tempDir}/${safePrefix}`
+      );
+    }
+    return await this.downloadImageToFile(item.originUrls, `${tempDir}/${safePrefix}`, true);
+  }
+
+  /** Ensures a legacy separate-file live photo is merged into a single 60B Huawei Moving Photo JPEG. */
+  async ensureMergedLivePhotoForShare(
+    imagePath: string,
+    videoPath: string,
+    tempDir: string,
+    prefix: string
+  ): Promise<[string, boolean]> {
+    if (imagePath && !videoPath) {
+      return [imagePath, false];
+    }
+    if (imagePath && this.isMergedLivePhotoFile(imagePath)) {
+      return [imagePath, false];
+    }
+    if (!imagePath || !videoPath) {
+      return [imagePath, false];
+    }
+    try {
+      const imgBuf = this.readFileBytes(imagePath);
+      const vidBuf = this.readFileBytes(videoPath);
+      if (imgBuf && vidBuf && isValidMp4Buffer(vidBuf)) {
+        const prepared = await this.prepareImageBytes(imgBuf, true, true);
+        if (prepared.ext === 'jpg') {
+          this.ensureDir(tempDir);
+          const merged = mergeHuaweiLivePhoto(prepared.data, vidBuf);
+          const outPath = `${tempDir}/${sanitizeFileName(prefix || 'live', 36)}.jpg`;
+          this.writeBufferToFile(merged, outPath);
+          return [outPath, true];
+        }
+      }
+    } catch {
+      // fallback to still image
+    }
+    return [imagePath, false];
+  }
 }

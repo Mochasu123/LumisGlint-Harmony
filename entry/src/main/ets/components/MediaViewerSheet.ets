@@ -1,21 +1,26 @@
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { media } from '@kit.MediaKit';
-import { curves } from '@kit.ArkUI';
+import { curves, LengthMetrics } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MovingPhotoView, MovingPhotoViewController, photoAccessHelper } from '@kit.MediaLibraryKit';
-import { AwemeWork, MediaAssetItem, ViewerTheme } from '../model/DouyinModels';
+import { AwemeWork, GalleryTag, MediaAssetItem, ViewerTheme } from '../model/DouyinModels';
 import { MediaDownloadService } from '../service/MediaDownloadService';
 import { ArrayDataSource } from '../utils/ArrayDataSource';
 import { formatCompactCount } from '../utils/JsonHelper';
 import {
   cleanImageUrl,
+  filmstripSourceSize,
   formatMediaTime,
   isDouyinVideoUrlExpired,
   thumbSourceSize,
   viewerSourceSize,
 } from '../utils/MediaUrls';
 import {
+  SPRING_DISMISS_BACK,
+  SPRING_HEART_BURST,
+  activeSwipePageCurve,
+  glassUltraThinLens,
   springBadgeTransition,
   springSheetSlideUpTransition,
 } from '../utils/ThemeAndSpring';
@@ -57,9 +62,12 @@ export struct MediaViewerSheet {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('motionStyle') motionStyle: string = 'bouncy';
 
   @Prop @Watch('onWorkUpdated') work: AwemeWork = new AwemeWork();
+  @Prop allTags: GalleryTag[] = [];
   @Prop busySavingGallery: boolean = false;
+  @Prop busySharing: boolean = false;
   @Prop busyExportingMusic: boolean = false;
   @Prop cacheDir: string = '';
   @Prop @Watch('onSavedTickChanged') savedUpdateTick: number = 0;
@@ -71,9 +79,11 @@ export struct MediaViewerSheet {
   @State zoomScale: number = 1.0;
   @State panX: number = 0;
   @State panY: number = 0;
+  @State dismissDragY: number = 0;
+  @State dismissDragging: boolean = false;
+  @State favPulseScale: number = 1.0;
   @State resaveUnlockedSlideIdx: number = -1;
   @State titleExpanded: boolean = false;
-  @State filmstripReady: boolean = false;
 
   // Live Photo states
   @State activeMovingPhoto: photoAccessHelper.MovingPhoto | undefined = undefined;
@@ -104,7 +114,6 @@ export struct MediaViewerSheet {
   // Gallery BGM
   @State bgmPlaying: boolean = false;
   @State bgmLoading: boolean = false;
-  @State filmstripEdgeOffset: number = 140;
   @State measuredDimsTick: number = 0;
 
   private swiperController: SwiperController = new SwiperController();
@@ -138,7 +147,9 @@ export struct MediaViewerSheet {
   private bgmPendingPlay: boolean = false;
   private bgmTriedLocalFallback: boolean = false;
   private bgmPrewarmTimerId: number = -1;
-  private filmstripTimerId: number = -1;
+  private filmstripSyncTimerId: number = -1;
+  private pendingFilmstripIdx: number = -1;
+  private lastFilmstripSyncMs: number = 0;
 
   // Live photo internals
   private liveReqSeq: number = 0;
@@ -162,6 +173,13 @@ export struct MediaViewerSheet {
     work: AwemeWork,
     indices: number[]
   ) => void = (_c: common.UIAbilityContext, _w: AwemeWork, _idx: number[]) => {};
+  onShareSelectedAssets: (
+    context: common.UIAbilityContext,
+    work: AwemeWork,
+    indices: number[]
+  ) => void = (_c: common.UIAbilityContext, _w: AwemeWork, _idx: number[]) => {};
+  onToggleFavorite: (work: AwemeWork) => void = (_w: AwemeWork) => {};
+  onOpenTagSheet: (work: AwemeWork) => void = (_w: AwemeWork) => {};
   onEnsureSlideCached: (work: AwemeWork, slideIndex: number) => Promise<boolean> = async () => false;
   onEnsureMusicCached: (work: AwemeWork) => Promise<string> = async () => '';
   onRefreshWork: (work: AwemeWork) => Promise<AwemeWork | null> = async () => null;
@@ -176,11 +194,8 @@ export struct MediaViewerSheet {
     this.slideSource.setData(this.work.assets);
     this.initVideoMetricsFromWork(this.work);
     if (this.work.mediaType !== 'video') {
-      this.prepareSlideIfLive(this.slideIndex);
-      this.filmstripTimerId = setTimeout(() => {
-        this.filmstripTimerId = -1;
-        this.filmstripReady = true;
-      }, 240);
+      // Defer heavy live-photo extraction slightly so the modal enter animation renders at 120fps immediately
+      this.prepareSlideIfLive(this.slideIndex, 130);
       if (this.hasGalleryMusic()) {
         this.bgmPrewarmTimerId = setTimeout(() => {
           this.bgmPrewarmTimerId = -1;
@@ -195,9 +210,9 @@ export struct MediaViewerSheet {
       clearTimeout(this.livePrepTimerId);
       this.livePrepTimerId = -1;
     }
-    if (this.filmstripTimerId >= 0) {
-      clearTimeout(this.filmstripTimerId);
-      this.filmstripTimerId = -1;
+    if (this.filmstripSyncTimerId >= 0) {
+      clearTimeout(this.filmstripSyncTimerId);
+      this.filmstripSyncTimerId = -1;
     }
     if (this.bgmPrewarmTimerId >= 0) {
       clearTimeout(this.bgmPrewarmTimerId);
@@ -845,7 +860,7 @@ export struct MediaViewerSheet {
 
   // ---------------------------------------------------------------- live photo
 
-  private prepareSlideIfLive(idx: number): void {
+  private prepareSlideIfLive(idx: number, delayMs: number = 90): void {
     if (this.livePrepTimerId >= 0) {
       clearTimeout(this.livePrepTimerId);
       this.livePrepTimerId = -1;
@@ -877,10 +892,37 @@ export struct MediaViewerSheet {
     const targetIdx = idx;
     this.livePrepTimerId = setTimeout(() => {
       this.livePrepTimerId = -1;
-      if (this.slideIndex === targetIdx) {
+      if (this.slideIndex === targetIdx && !this.isDraggingFilmstrip) {
         void this.loadMovingPhotoForSlide(targetIdx);
       }
-    }, 90);
+    }, delayMs);
+  }
+
+  private scheduleFilmstripSync(targetIdx: number): void {
+    this.pendingFilmstripIdx = targetIdx;
+    const now = Date.now();
+    const elapsed = now - this.lastFilmstripSyncMs;
+    if (elapsed >= 55) {
+      this.flushFilmstripSync();
+      return;
+    }
+    if (this.filmstripSyncTimerId < 0) {
+      this.filmstripSyncTimerId = setTimeout(() => {
+        this.filmstripSyncTimerId = -1;
+        this.flushFilmstripSync();
+      }, 55 - elapsed);
+    }
+  }
+
+  private flushFilmstripSync(): void {
+    const idx = this.pendingFilmstripIdx;
+    this.pendingFilmstripIdx = -1;
+    if (idx < 0 || idx >= this.work.assets.length || idx === this.slideIndex) {
+      return;
+    }
+    this.lastFilmstripSyncMs = Date.now();
+    this.onSlideChanged(idx);
+    this.swiperController.changeIndex(idx, false);
   }
 
   private rememberLivePhoto(idx: number, mp: photoAccessHelper.MovingPhoto): void {
@@ -1229,6 +1271,46 @@ export struct MediaViewerSheet {
     return this.lightTheme() ? '#111827' : '#FFFFFF';
   }
 
+  private workTagColors(): string[] {
+    if (!Array.isArray(this.work.tagIds) || this.work.tagIds.length === 0) {
+      return [];
+    }
+    const colors: string[] = [];
+    for (let i = 0; i < this.work.tagIds.length && colors.length < 3; i++) {
+      const tid = this.work.tagIds[i];
+      for (let j = 0; j < this.allTags.length; j++) {
+        if (this.allTags[j].id === tid) {
+          colors.push(this.allTags[j].color);
+          break;
+        }
+      }
+    }
+    return colors;
+  }
+
+  private dismissProgress(): number {
+    if (this.dismissDragY <= 0) {
+      return 0;
+    }
+    return Math.min(1.0, this.dismissDragY / 260);
+  }
+
+  private dismissScale(): number {
+    return 1.0 - 0.18 * this.dismissProgress();
+  }
+
+  private backdropOpacity(): number {
+    return Math.max(0.12, 1.0 - 0.82 * this.dismissProgress());
+  }
+
+  private triggerFavoriteTap(): void {
+    this.onToggleFavorite(this.work);
+    this.favPulseScale = 1.28;
+    this.getUIContext().animateTo({ curve: SPRING_HEART_BURST }, () => {
+      this.favPulseScale = 1.0;
+    });
+  }
+
   private titleLooksLong(): boolean {
     const t = this.work.title || '';
     return t.length > 36 || t.indexOf('\n') >= 0;
@@ -1239,20 +1321,26 @@ export struct MediaViewerSheet {
   @Builder
   imageSlide(asset: MediaAssetItem, idx: number) {
     Stack() {
-      Image(this.resolveThumbSrc(asset))
-        .width('100%')
-        .height('100%')
-        .objectFit(ImageFit.Contain)
-        .sourceSize(thumbSourceSize(asset))
-        .interpolation(ImageInterpolation.Medium)
-        .draggable(false)
+      // Only layer a low-res placeholder when fetching from remote HTTP;
+      // local cached files decode once instead of double-decoding the exact same URI!
+      if (!asset.localImagePath) {
+        Image(this.resolveThumbSrc(asset))
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Contain)
+          .sourceSize(thumbSourceSize(asset))
+          .autoResize(true)
+          .interpolation(ImageInterpolation.Low)
+          .draggable(false)
+      }
 
       Image(this.resolveImageSrc(asset))
         .width('100%')
         .height('100%')
         .objectFit(ImageFit.Contain)
         .sourceSize(viewerSourceSize(asset))
-        .interpolation(ImageInterpolation.High)
+        .autoResize(true)
+        .interpolation(ImageInterpolation.Medium)
         .draggable(false)
         .onComplete((ev) => {
           if (ev && ev.width > 0 && ev.height > 0 && (asset.width <= 0 || asset.height <= 0)) {
@@ -1471,9 +1559,8 @@ export struct MediaViewerSheet {
       }
       .height(30)
       .padding({ left: 10, right: 10 })
-      .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.90)' : 'rgba(28,28,30,0.72)')
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
       .borderRadius(15)
+      .systemMaterial(glassUltraThinLens(true, false, this.useLightSurface() ? 'rgba(255,255,255,0.45)' : 'rgba(24,24,28,0.42)'))
       .onClick(() => {
         if (this.loadedLiveSlideIdx === this.slideIndex && this.activeMovingPhoto !== undefined) {
           if (this.livePlaying) {
@@ -1496,8 +1583,8 @@ export struct MediaViewerSheet {
       }
       .width(30)
       .height(30)
-      .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.90)' : 'rgba(28,28,30,0.72)')
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(glassUltraThinLens(true, false, this.useLightSurface() ? 'rgba(255,255,255,0.45)' : 'rgba(24,24,28,0.42)'))
       .onClick(() => {
         this.liveMuted = !this.liveMuted;
       })
@@ -1508,64 +1595,111 @@ export struct MediaViewerSheet {
   @Builder
   topChrome() {
     Column({ space: 6 }) {
-      Row({ space: 10 }) {
+      Row({ space: 6 }) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
             .fontColor([this.fg()])
         }
-        .width(36)
-        .height(36)
+        .width(34)
+        .height(34)
         .backgroundColor(this.pillBg())
+        .flexShrink(0)
         .onClick(() => {
           this.onClose();
         })
 
-        Row({ space: 6 }) {
-          if (this.work.authorAvatarUrl) {
-            Image(this.work.authorAvatarUrl)
-              .width(24)
-              .height(24)
-              .borderRadius(12)
-              .objectFit(ImageFit.Cover)
-              .autoResize(true)
-              .draggable(false)
-          } else {
-            SymbolGlyph($r('sys.symbol.person_crop_circle_fill_1'))
-              .fontSize(22)
-              .fontColor([this.useLightSurface() ? '#4B5563' : '#E5E7EB'])
+        // Author pill takes remaining space and gracefully ellipsizes so right actions NEVER overflow
+        Row() {
+          Row({ space: 5 }) {
+            if (this.work.authorAvatarUrl) {
+              Image(this.work.authorAvatarUrl)
+                .width(22)
+                .height(22)
+                .borderRadius(11)
+                .objectFit(ImageFit.Cover)
+                .autoResize(true)
+                .draggable(false)
+                .flexShrink(0)
+            } else {
+              SymbolGlyph($r('sys.symbol.person_crop_circle_fill_1'))
+                .fontSize(20)
+                .fontColor([this.useLightSurface() ? '#4B5563' : '#E5E7EB'])
+                .flexShrink(0)
+            }
+            Text(this.work.authorName || '作者主页')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.fg())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(11)
+              .fontColor([this.useLightSurface() ? '#6B7280' : '#D1D5DB'])
+              .flexShrink(0)
           }
-          Text(this.work.authorName || '作者主页')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.fg())
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: 130 })
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontSize(12)
-            .fontColor([this.useLightSurface() ? '#6B7280' : '#D1D5DB'])
+          .height(34)
+          .padding({ left: 5, right: 8 })
+          .backgroundColor(this.pillBg())
+          .borderRadius(17)
+          .constraintSize({ maxWidth: '100%' })
+          .onClick(() => {
+            this.onOpenAuthor(this.work);
+          })
         }
-        .height(34)
-        .padding({ left: 6, right: 10 })
-        .backgroundColor(this.pillBg())
-        .borderRadius(17)
-        .onClick(() => {
-          this.onOpenAuthor(this.work);
-        })
-
-        Blank()
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Start)
 
         if (this.work.mediaType === 'gallery' && this.work.assets.length > 1) {
           Text(`${this.slideIndex + 1}/${this.work.assets.length}`)
-            .fontSize(12)
+            .fontSize(11.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.fg())
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .padding({ left: 7, right: 7, top: 6, bottom: 6 })
             .backgroundColor(this.pillBg())
-            .borderRadius(14)
+            .borderRadius(13)
+            .flexShrink(0)
         }
 
+        // Quick Favorite Toggle
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(this.work.favorited ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+            .fontSize(15)
+            .fontColor([this.work.favorited ? '#FB7185' : this.fg()])
+            .scale({ x: this.favPulseScale, y: this.favPulseScale })
+        }
+        .width(34)
+        .height(34)
+        .backgroundColor(this.pillBg())
+        .flexShrink(0)
+        .onClick(() => {
+          this.triggerFavoriteTap();
+        })
+
+        // Quick Tag Selector (shows active color dots)
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 3 }) {
+            if (this.workTagColors().length > 0) {
+              ForEach(this.workTagColors(), (c: string, ti: number) => {
+                Circle().width(7).height(7).fill(c)
+              }, (c: string, ti: number) => `vt_${ti}_${c}`)
+            } else {
+              SymbolGlyph($r('sys.symbol.bookmark'))
+                .fontSize(13)
+                .fontColor([this.fg()])
+            }
+          }
+          .padding({ left: 9, right: 9 })
+        }
+        .height(34)
+        .backgroundColor(this.pillBg())
+        .flexShrink(0)
+        .onClick(() => {
+          this.onOpenTagSheet(this.work);
+        })
+
+        // Comments Button (guaranteed visible, never pushed off-screen!)
         Button({ type: ButtonType.Capsule }) {
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.message'))
@@ -1574,11 +1708,13 @@ export struct MediaViewerSheet {
             Text(this.work.commentCount > 0 ? formatCompactCount(this.work.commentCount) : '评论')
               .fontSize(12)
               .fontColor(this.fg())
+              .maxLines(1)
           }
-          .padding({ left: 10, right: 10 })
+          .padding({ left: 9, right: 9 })
         }
         .height(34)
         .backgroundColor(this.pillBg())
+        .flexShrink(0)
         .onClick(() => {
           this.onOpenComments(this.work);
         })
@@ -1667,9 +1803,9 @@ export struct MediaViewerSheet {
         ListItem() {
           Stack({ alignContent: Alignment.BottomEnd }) {
             Image(this.resolveThumbSrc(asset))
-              .width(44)
-              .height(44)
-              .sourceSize(thumbSourceSize(asset))
+              .width(42)
+              .height(42)
+              .sourceSize(filmstripSourceSize(asset))
               .autoResize(true)
               .interpolation(ImageInterpolation.Low)
               .objectFit(ImageFit.Cover)
@@ -1677,48 +1813,43 @@ export struct MediaViewerSheet {
               .borderRadius(8)
               .border({
                 width: idx === this.slideIndex ? 2 : 0,
-                color: this.useLightSurface() ? '#111827' : Color.White,
+                color: this.useLightSurface() ? '#0A59F7' : Color.White,
               })
               .opacity(idx === this.slideIndex ? 1.0 : 0.62)
-              .scale({
-                x: idx === this.slideIndex ? 1.08 : 0.9,
-                y: idx === this.slideIndex ? 1.08 : 0.9,
-              })
-              .animation({ duration: 120, curve: Curve.EaseOut })
               .onClick(() => {
                 this.isDraggingFilmstrip = false;
+                if (this.filmstripSyncTimerId >= 0) {
+                  clearTimeout(this.filmstripSyncTimerId);
+                  this.filmstripSyncTimerId = -1;
+                }
+                this.pendingFilmstripIdx = -1;
                 this.onSlideChanged(idx);
-                this.swiperController.changeIndex(idx, false);
+                this.swiperController.changeIndex(idx, SwiperAnimationMode.FAST_ANIMATION);
                 this.thumbScroller.scrollToIndex(idx, true, ScrollAlign.CENTER);
                 this.prepareSlideIfLive(idx);
               })
 
             if (this.isSlideSaved(idx)) {
               SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                .fontSize(13)
+                .fontSize(12)
                 .fontColor(['#10B981'])
                 .margin(2)
             }
           }
-          .width(44)
-          .height(48)
+          .width(42)
+          .height(44)
         }
       }, (asset: MediaAssetItem, idx: number) => `thumb_${this.work.awemeId}_${idx}`)
     }
     .listDirection(Axis.Horizontal)
     .scrollBar(BarState.Off)
-    .cachedCount(6)
+    .cachedCount(4)
     .edgeEffect(EdgeEffect.Spring)
-    .contentStartOffset(this.filmstripEdgeOffset)
-    .contentEndOffset(this.filmstripEdgeOffset)
-    .width('100%')
-    .height(50)
-    .onAreaChange((_oldVal: Area, newVal: Area) => {
-      const w = Number(newVal.width);
-      if (w > 48) {
-        this.filmstripEdgeOffset = Math.max(0, Math.floor(w / 2 - 22));
-      }
-    })
+    .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(16) })
+    .contentStartOffset(4)
+    .contentEndOffset(12)
+    .layoutWeight(1)
+    .height(46)
     .onTouch((ev: TouchEvent) => {
       if (ev.type === TouchType.Down) {
         this.isDraggingFilmstrip = true;
@@ -1731,14 +1862,18 @@ export struct MediaViewerSheet {
         center < this.work.assets.length &&
         center !== this.slideIndex
       ) {
-        this.onSlideChanged(center);
-        this.swiperController.changeIndex(center, false);
+        this.scheduleFilmstripSync(center);
       }
     })
     .onScrollStop(() => {
+      if (this.filmstripSyncTimerId >= 0) {
+        clearTimeout(this.filmstripSyncTimerId);
+        this.filmstripSyncTimerId = -1;
+      }
       if (this.isDraggingFilmstrip) {
+        this.flushFilmstripSync();
         this.isDraggingFilmstrip = false;
-        this.prepareSlideIfLive(this.slideIndex);
+        this.prepareSlideIfLive(this.slideIndex, 80);
       }
     })
   }
@@ -1932,16 +2067,39 @@ export struct MediaViewerSheet {
         .borderRadius(18)
       }
 
-      // Filmstrip for multi-slide galleries
+      // Filmstrip Row for multi-slide galleries: LEFT「选存」button + RIGHT smooth thumbnail strip
       if (this.work.mediaType !== 'video' && this.work.assets.length > 1) {
-        if (this.filmstripReady) {
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Normal }) {
+            Column({ space: 2 }) {
+              SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+                .fontSize(14)
+                .fontColor([this.fg()])
+              Text(`选存 ${this.savedSlidesCount()}/${this.work.assets.length}`)
+                .fontSize(10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.fg())
+                .maxLines(1)
+            }
+            .padding({ left: 9, right: 9 })
+          }
+          .height(44)
+          .borderRadius(11)
+          .backgroundColor(this.pillBg())
+          .flexShrink(0)
+          .enabled(!this.busySavingGallery)
+          .onClick(() => {
+            this.openSelectSheet();
+          })
+
           this.filmstrip()
-        } else {
-          Row().width('100%').height(50)
         }
+        .width('100%')
+        .height(46)
+        .alignItems(VerticalAlign.Center)
       }
 
-      // Unified Action Row: Left controls + Right-aligned Save (consistent with top bar)
+      // Unified Bottom Action Row: Bottom-Left Resolution (+ Video Speed) | Bottom-Right Share & Save
       Row({ space: 8 }) {
         if (this.work.mediaType === 'video') {
           Button(`${SPEED_STEPS[this.videoSpeedIdx]}x`)
@@ -1951,39 +2109,31 @@ export struct MediaViewerSheet {
             .fontColor(this.fg())
             .backgroundColor(this.pillBg())
             .borderRadius(19)
-            .padding({ left: 14, right: 14 })
+            .padding({ left: 13, right: 13 })
+            .flexShrink(0)
             .onClick(() => {
               this.cycleVideoSpeed();
             })
-        } else if (this.work.assets.length > 1) {
-          Button({ type: ButtonType.Capsule }) {
-            Row({ space: 5 }) {
-              SymbolGlyph($r('sys.symbol.square_grid_2x2'))
-                .fontSize(15)
-                .fontColor([this.fg()])
-              Text(`选存 ${this.savedSlidesCount()}/${this.work.assets.length}`)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.fg())
-            }
-            .padding({ left: 12, right: 12 })
-          }
-          .height(40)
-          .backgroundColor(this.pillBg())
-          .enabled(!this.busySavingGallery)
-          .onClick(() => {
-            this.openSelectSheet();
-          })
         }
 
         if (this.currentResolutionText().length > 0) {
           Text(this.currentResolutionText())
             .fontSize(12)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.fgSecondary())
-            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-            .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.04)' : 'rgba(255,255,255,0.08)')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.05)' : 'rgba(255,255,255,0.09)')
             .borderRadius(14)
             .maxLines(1)
+            .flexShrink(0)
+        } else if (this.work.mediaType !== 'video' && this.work.assets.length > 1) {
+          Text(`第 ${this.slideIndex + 1} 张`)
+            .fontSize(12)
+            .fontColor(this.fgSecondary())
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(this.useLightSurface() ? 'rgba(15,23,42,0.05)' : 'rgba(255,255,255,0.09)')
+            .borderRadius(14)
+            .flexShrink(0)
         }
 
         Blank()
@@ -1992,15 +2142,35 @@ export struct MediaViewerSheet {
           Text('点击重存')
             .fontSize(12)
             .fontColor(this.useLightSurface() ? '#0A59F7' : '#7FB0FF')
-        } else if (
-          this.work.mediaType !== 'video' &&
-          this.work.assets.length > 1 &&
-          this.currentResolutionText().length === 0
-        ) {
-          Text(`第 ${this.slideIndex + 1} 张`)
-            .fontSize(12)
-            .fontColor(this.fgSecondary())
         }
+
+        // Direct System Share Button (zero album copy, zero extra storage)
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 5 }) {
+            if (this.busySharing) {
+              LoadingProgress()
+                .width(14)
+                .height(14)
+                .color(this.fg())
+            } else {
+              SymbolGlyph($r('sys.symbol.share'))
+                .fontSize(15)
+                .fontColor([this.fg()])
+            }
+            Text(this.busySharing ? '准备中' : '分享')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.fg())
+          }
+          .padding({ left: 14, right: 14 })
+        }
+        .height(40)
+        .backgroundColor(this.pillBg())
+        .enabled(!this.busySharing && this.work.assets.length > 0)
+        .onClick(() => {
+          const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+          this.onShareSelectedAssets(ctx, this.work, [this.currentTargetIndex()]);
+        })
 
         this.unifiedSaveControl()
       }
@@ -2142,11 +2312,33 @@ export struct MediaViewerSheet {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
 
-      Row({ space: 12 }) {
-        Text(this.selectedSlideIndices.length > 0 ? `保存 ${this.selectedSlideIndices.length} 张到相册` : '点选图片后保存')
+      Row({ space: 10 }) {
+        Text(this.selectedSlideIndices.length > 0 ? `已选 ${this.selectedSlideIndices.length} 张` : '点选图片后操作')
           .fontSize(13)
           .fontColor(this.lightTheme() ? '#4B5563' : '#D1D5DB')
           .layoutWeight(1)
+
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.share'))
+              .fontSize(15)
+              .fontColor([this.saveBtnFg()])
+            Text('直接分享')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.saveBtnFg())
+          }
+          .padding({ left: 16, right: 16 })
+        }
+        .height(40)
+        .backgroundColor(this.saveBtnBg())
+        .enabled(this.selectedSlideIndices.length > 0 && !this.busySharing)
+        .onClick(() => {
+          const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+          const picks = this.selectedSlideIndices.slice();
+          this.closeSelectSheet();
+          this.onShareSelectedAssets(ctx, this.work, picks);
+        })
 
         SaveButton({
           icon: SaveIconStyle.LINES,
@@ -2156,7 +2348,7 @@ export struct MediaViewerSheet {
           .height(40)
           .fontSize(14)
           .iconSize(16)
-          .padding({ left: 20, right: 20, top: 8, bottom: 8 })
+          .padding({ left: 18, right: 18, top: 8, bottom: 8 })
           .backgroundColor(this.saveBtnBg())
           .fontColor(this.saveBtnFg())
           .iconColor(this.saveBtnFg())
@@ -2211,11 +2403,12 @@ export struct MediaViewerSheet {
             .indicator(false)
             .loop(false)
             .disableSwipe(this.zoomScale > 1.01)
-            .duration(360)
-            .curve(curves.interpolatingSpring(0, 1, 155, 25))
+            .duration(260)
+            .curve(activeSwipePageCurve(this.motionStyle))
+            .effectMode(EdgeEffect.Spring)
             .onAnimationStart((_index: number, targetIndex: number) => {
               this.onSlideChanged(targetIndex);
-              if (!this.isDraggingFilmstrip && this.filmstripReady) {
+              if (!this.isDraggingFilmstrip) {
                 this.thumbScroller.scrollToIndex(targetIndex, true, ScrollAlign.CENTER);
               }
             })
@@ -2223,10 +2416,10 @@ export struct MediaViewerSheet {
               if (index !== this.slideIndex) {
                 this.onSlideChanged(index);
               }
-              if (!this.isDraggingFilmstrip && this.filmstripReady) {
+              if (!this.isDraggingFilmstrip) {
                 this.thumbScroller.scrollToIndex(index, true, ScrollAlign.CENTER);
+                this.prepareSlideIfLive(index);
               }
-              this.prepareSlideIfLive(index);
             })
           } else {
             Column() {
@@ -2251,9 +2444,8 @@ export struct MediaViewerSheet {
                 .fontColor(this.fg())
                 .height(30)
                 .padding({ left: 10, right: 10 })
-                .backgroundColor(this.useLightSurface() ? 'rgba(255,255,255,0.90)' : 'rgba(28,28,30,0.72)')
-                .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
                 .borderRadius(15)
+                .systemMaterial(glassUltraThinLens(true, false, this.useLightSurface() ? 'rgba(255,255,255,0.45)' : 'rgba(24,24,28,0.42)'))
                 .margin({ right: 14, top: this.chromeVisible ? 10 : this.topSafeHeight + 10 })
                 .transition(springBadgeTransition())
                 .onClick(() => {
@@ -2266,6 +2458,41 @@ export struct MediaViewerSheet {
         }
         .width('100%')
         .layoutWeight(1)
+        .translate({ y: this.dismissDragY })
+        .scale({ x: this.dismissScale(), y: this.dismissScale() })
+        .gesture(
+          PanGesture({ fingers: 1, direction: PanDirection.Down, distance: 16 })
+            .onActionStart(() => {
+              this.dismissDragging = true;
+            })
+            .onActionUpdate((ev: GestureEvent) => {
+              if (this.zoomScale <= 1.02) {
+                this.dismissDragY = Math.max(0, ev.offsetY);
+              }
+            })
+            .onActionEnd((ev: GestureEvent) => {
+              this.dismissDragging = false;
+              if (this.dismissDragY > 115 || ev.velocityY > 650) {
+                this.onClose();
+              } else {
+                this.getUIContext().animateTo({ curve: SPRING_DISMISS_BACK }, () => {
+                  this.dismissDragY = 0;
+                });
+              }
+            })
+            .onActionCancel(() => {
+              this.dismissDragging = false;
+              this.getUIContext().animateTo({ curve: SPRING_DISMISS_BACK }, () => {
+                this.dismissDragY = 0;
+              });
+            })
+        )
+        .onGestureJudgeBegin((info: GestureInfo, _ev: BaseGestureEvent): GestureJudgeResult => {
+          if (info.type === GestureControl.GestureType.PAN_GESTURE && this.zoomScale > 1.02) {
+            return GestureJudgeResult.REJECT;
+          }
+          return GestureJudgeResult.CONTINUE;
+        })
         .onAreaChange((_o: Area, n: Area) => {
           const nw = Number(n.width);
           const nh = Number(n.height);
@@ -2275,7 +2502,7 @@ export struct MediaViewerSheet {
           }
         })
 
-        if (this.chromeVisible) {
+        if (this.chromeVisible && !this.dismissDragging) {
           this.bottomChrome()
         }
       }
@@ -2288,7 +2515,11 @@ export struct MediaViewerSheet {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.useLightSurface() ? '#FFFFFF' : '#000000')
-    .animation({ duration: 200, curve: Curve.EaseInOut })
+    .backgroundColor(
+      this.useLightSurface()
+        ? `rgba(255,255,255,${this.backdropOpacity().toFixed(2)})`
+        : `rgba(0,0,0,${this.backdropOpacity().toFixed(2)})`
+    )
+    .animation({ duration: 160, curve: Curve.EaseInOut })
   }
 }
