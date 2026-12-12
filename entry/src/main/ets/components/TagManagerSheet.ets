@@ -1,7 +1,7 @@
 import { HdsColorPicker, HdsColorPickerTabType } from '@kit.UIDesignKit';
 import { AwemeWork, GalleryTag } from '../model/DouyinModels';
+import { HapticHelper } from '../utils/HapticHelper';
 import {
-  PAPER_BORDER,
   SPRING_POP_IN,
   TAG_COLOR_PRESETS,
   TagPresetColor,
@@ -10,7 +10,9 @@ import {
   tagReadableText,
   tagSoftBg,
   tagSolidFg,
-  themeCardBg,
+  themeAccentColor,
+  themeCardRim,
+  themeCardSurface,
   themeInputBg,
   themePillBg,
   themeTextPrimary,
@@ -33,6 +35,8 @@ export struct TagManagerSheet {
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
+  @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
+  @StorageProp('translucentCards') translucentCards: boolean = false;
 
   @Prop tags: GalleryTag[] = [];
   @Prop favoriteColors: string[] = [];
@@ -73,6 +77,7 @@ export struct TagManagerSheet {
   }
 
   private handleTapTag(tag: GalleryTag): void {
+    HapticHelper.light();
     if (this.targetWork) {
       const next: string[] = [];
       let removed = false;
@@ -301,6 +306,7 @@ export struct TagManagerSheet {
         .width('100%')
         .constraintSize({ maxHeight: 168 })
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       } else if (!this.creatorOpen) {
         Text('还没有创建任何画廊标签，点右上角「新建」开始整理吧')
           .fontSize(12)
@@ -386,6 +392,7 @@ export struct TagManagerSheet {
                 .width(26)
                 .height(26)
                 .onClick(() => {
+                  HapticHelper.tick();
                   this.draftColor = preset.hex;
                 })
               }, (preset: TagPresetColor) => `cp_${preset.hex}`)
@@ -471,8 +478,8 @@ export struct TagManagerSheet {
         }
         .width('100%')
         .padding(12)
-        .backgroundColor(themeCardBg(this.paperTheme))
-        .border({ width: 0.75, color: PAPER_BORDER })
+        .backgroundColor(themeCardSurface(this.galleryThemeId, this.isDarkMode, this.translucentCards))
+        .border({ width: 0.85, color: themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards) })
         .borderRadius(16)
       }
 
@@ -484,7 +491,7 @@ export struct TagManagerSheet {
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(Color.White)
-          .backgroundColor($r('app.color.accent'))
+          .backgroundColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
           .borderRadius(21)
           .enabled(this.batchSelectedTagIds.length > 0)
           .onClick(() => {

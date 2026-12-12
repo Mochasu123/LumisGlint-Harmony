@@ -1,10 +1,13 @@
+import { HapticHelper } from '../utils/HapticHelper';
 import {
   activeLensGlideCurve,
-  themeBorderColor,
-  themeCardBg,
-  themeTextPrimary,
-  themeTextSecondary,
+  getVisualSurface,
+  themeAccentColor,
+  themeAccentSoftBg,
+  themeCardRim,
+  themeCardSurface,
 } from '../utils/ThemeAndSpring';
+import { LivingShaderBackdrop } from './LivingShaderBackdrop';
 
 /**
  * Computes smooth depth-parallax transforms for a horizontal Swiper page at normalized offset `pos`
@@ -21,18 +24,16 @@ export function computeDepthMotion(position: number): SwiperPageMotion {
   const absP = Math.min(1.0, Math.abs(position));
   m.scale = 1.0 - 0.042 * absP;
   m.opacity = 1.0 - 0.38 * absP;
-  // Subtle counter-parallax makes pages feel layered in 3D space instead of glued flat slabs
   m.parallaxX = -position * 14;
   return m;
 }
 
 /**
- * Liquid Glass Traveling Lens Segmented Control (inspired by Liquid Glass UI's "Travel" lens,
- * powered 100% natively by HarmonyOS API 26 `ImmersiveMaterial` + 120Hz RenderService springs).
- *
- * `continuousIndex` accepts fractional values during finger swipe (`index - offset / width`)
- * so the luminous glass lens glides smoothly in real time under the user's thumb and stretches
- * slightly mid-flight.
+ * Liquid Glass Traveling Lens Segmented Control:
+ * - Zero-flash initial placement via onAreaChange snapping before first animation
+ * - Underdamped spring lens glide with mid-flight liquid stretch (+7%)
+ * - Optical lens text refraction (active label gently magnifies 1.05x)
+ * - Linear-motor tick haptic on tap
  */
 @Component
 export struct LiquidGlassSegmentBar {
@@ -40,15 +41,18 @@ export struct LiquidGlassSegmentBar {
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
   @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
   @StorageProp('motionStyle') motionStyle: string = 'bouncy';
+  @StorageProp('translucentCards') translucentCards: boolean = false;
 
   @Prop labels: string[] = [];
   @Prop counts: number[] = [];
-  @Prop activeIndex: number = 0;
-  @Prop continuousIndex: number = 0;
+  @Prop @Watch('onTargetChanged') activeIndex: number = 0;
+  @Prop @Watch('onContinuousChanged') continuousIndex: number = 0;
   @Prop darkOverlay: boolean = false;
   @Prop barHeight: number = 36;
 
   @State private trackWidth: number = 0;
+  @State private lensX: number = 3;
+  @State private lensReady: boolean = false;
 
   onSelect: (index: number) => void = (_i: number) => {};
 
@@ -67,14 +71,48 @@ export struct LiquidGlassSegmentBar {
     return (this.trackWidth - 6) / this.labels.length;
   }
 
-  private lensOffsetX(): number {
-    return 3 + this.clampedProgress() * this.slotWidth();
+  private computeOffsetFor(prog: number): number {
+    return 3 + prog * this.slotWidth();
+  }
+
+  onTargetChanged(): void {
+    if (!this.lensReady) {
+      return;
+    }
+    const dest = this.computeOffsetFor(this.clampedProgress());
+    try {
+      this.getUIContext().animateTo({ curve: activeLensGlideCurve(this.motionStyle) }, () => {
+        this.lensX = dest;
+      });
+    } catch (_e) {
+      this.lensX = dest;
+    }
+  }
+
+  onContinuousChanged(): void {
+    if (!this.lensReady) {
+      return;
+    }
+    const prog = this.clampedProgress();
+    const frac = Math.abs(prog - Math.round(prog));
+    const dest = this.computeOffsetFor(prog);
+    if (frac > 0.01) {
+      // Live finger drag follows thumb directly without lag
+      this.lensX = dest;
+    } else {
+      try {
+        this.getUIContext().animateTo({ curve: activeLensGlideCurve(this.motionStyle) }, () => {
+          this.lensX = dest;
+        });
+      } catch (_e) {
+        this.lensX = dest;
+      }
+    }
   }
 
   private lensStretchX(): number {
     const prog = this.clampedProgress();
     const frac = Math.abs(prog - Math.round(prog));
-    // Subtle liquid droplet stretch at mid-travel (peaks at frac=0.5 -> +7% width)
     return 1.0 + Math.sin(frac * Math.PI) * 0.07;
   }
 
@@ -88,7 +126,7 @@ export struct LiquidGlassSegmentBar {
 
   build() {
     Stack({ alignContent: Alignment.Start }) {
-      // Sliding Luminous Glass Lens (high contrast across Light / Paper / Dark / DarkOverlay)
+      // Sliding Luminous Glass Lens (snaps cleanly on mount, springs smoothly on switch)
       if (this.slotWidth() > 0) {
         Column()
           .width(this.slotWidth())
@@ -98,14 +136,14 @@ export struct LiquidGlassSegmentBar {
             this.darkOverlay
               ? 'rgba(255,255,255,0.22)'
               : (this.isDarkMode
-                ? '#2E303A'
-                : (this.paperTheme ? '#FFFDF9' : '#FFFFFF'))
+                ? '#2E3444'
+                : getVisualSurface(this.galleryThemeId, this.isDarkMode).bgCardSolid)
           )
           .border({
-            width: 0.6,
+            width: 0.7,
             color: this.darkOverlay
               ? 'rgba(255,255,255,0.28)'
-              : (this.isDarkMode ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.06)'),
+              : (this.isDarkMode ? 'rgba(255,255,255,0.16)' : themeCardRim(this.galleryThemeId, false, this.translucentCards)),
           })
           .shadow({
             radius: this.darkOverlay ? 6 : 8,
@@ -114,9 +152,8 @@ export struct LiquidGlassSegmentBar {
               : (this.isDarkMode ? 'rgba(0,0,0,0.42)' : 'rgba(15,23,42,0.10)'),
             offsetY: 2,
           })
-          .translate({ x: this.lensOffsetX() })
+          .translate({ x: this.lensX })
           .scale({ x: this.lensStretchX(), y: 1.0 })
-          .animation({ curve: activeLensGlideCurve(this.motionStyle) })
       }
 
       Row() {
@@ -129,9 +166,14 @@ export struct LiquidGlassSegmentBar {
                 this.darkOverlay
                   ? (this.activeIndex === idx ? Color.White : 'rgba(255,255,255,0.68)')
                   : (this.activeIndex === idx
-                    ? (this.isDarkMode ? Color.White : $r('app.color.accent'))
-                    : (this.isDarkMode ? '#A1A1AA' : themeTextSecondary(this.paperTheme)))
+                    ? (this.isDarkMode ? Color.White : themeAccentColor(this.galleryThemeId, this.isDarkMode))
+                    : getVisualSurface(this.galleryThemeId, this.isDarkMode).textSecondary)
               )
+              .scale({
+                x: this.activeIndex === idx ? 1.05 : 1.0,
+                y: this.activeIndex === idx ? 1.05 : 1.0,
+              })
+              .animation({ curve: activeLensGlideCurve(this.motionStyle) })
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
@@ -140,7 +182,10 @@ export struct LiquidGlassSegmentBar {
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
-            this.onSelect(idx);
+            if (idx !== this.activeIndex) {
+              HapticHelper.tick();
+              this.onSelect(idx);
+            }
           })
         }, (_lbl: string, idx: number) => `lgseg_${idx}_${this.labels.length}`)
       }
@@ -153,18 +198,23 @@ export struct LiquidGlassSegmentBar {
     .backgroundColor(
       this.darkOverlay
         ? 'rgba(255,255,255,0.10)'
-        : (this.isDarkMode
-          ? 'rgba(255,255,255,0.08)'
-          : (this.paperTheme ? 'rgba(138,108,74,0.09)' : 'rgba(15,23,42,0.06)'))
+        : (this.translucentCards
+          ? getVisualSurface(this.galleryThemeId, this.isDarkMode).pillBgGlass
+          : getVisualSurface(this.galleryThemeId, this.isDarkMode).pillBg)
     )
     .border({
-      width: this.darkOverlay ? 0.5 : (this.paperTheme ? 0.6 : 0),
-      color: this.darkOverlay ? 'rgba(255,255,255,0.14)' : themeBorderColor(this.paperTheme),
+      width: this.darkOverlay ? 0.5 : (this.translucentCards ? 0.75 : 0.5),
+      color: this.darkOverlay
+        ? 'rgba(255,255,255,0.14)'
+        : themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards),
     })
     .onAreaChange((_oldA: Area, newA: Area) => {
       const w = Number(newA.width);
-      if (w > 20) {
+      if (w > 20 && Math.abs(w - this.trackWidth) > 1) {
         this.trackWidth = w;
+        // Direct non-animated snap prevents initial fly-in flicker from x=0!
+        this.lensX = this.computeOffsetFor(this.clampedProgress());
+        this.lensReady = true;
       }
     })
   }
@@ -195,76 +245,116 @@ export struct SettingsIconBadge {
 }
 
 /**
- * Visual theme card thumbnail used inside Settings -> Appearance.
+ * Live 60fps OpenGL ES 3.0 Shader Theme Preview Card used inside Settings -> 外观与光影.
+ * Runs concurrently via eglSwapInterval(0) and pauses cleanly when Settings tab is inactive.
  */
 @Component
 export struct ThemeStyleCard {
+  @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('galleryThemeId') activeThemeId: string = 'sky';
+  @StorageProp('translucentCards') translucentCards: boolean = false;
+
+  @Prop themeId: string = 'sky';
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop selected: boolean = false;
-  @Prop bgTop: string = '#FFFFFF';
-  @Prop bgBottom: string = '#F1F3F5';
   @Prop accentDotA: string = '#0A59F7';
-  @Prop accentDotB: string = '#93C5FD';
-  @Prop paperTheme: boolean = false;
+  @Prop accentDotB: string = '#60A5FA';
+  @Prop accentDotC: string = '#DBEAFE';
+  @Prop phaseOffset: number = 0.5;
+  @Prop paused: boolean = false;
 
   onPick: () => void = () => {};
 
   build() {
-    Column({ space: 6 }) {
-      Stack({ alignContent: Alignment.BottomEnd }) {
-        Column()
-          .width('100%')
-          .height(52)
-          .borderRadius(10)
-          .linearGradient({
-            direction: GradientDirection.RightBottom,
-            colors: [[this.bgTop, 0.0], [this.bgBottom, 1.0]],
+    Column() {
+      // Live 60fps Native OpenGL ES 3.0 Procedural Shader Thumbnail
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Column() {
+          LivingShaderBackdrop({
+            themeId: this.themeId,
+            isDark: this.isDarkMode,
+            variant: 'preview',
+            paused: this.paused,
+            phaseOffset: this.phaseOffset,
           })
-          .border({
-            width: this.selected ? 1.5 : 0.75,
-            color: this.selected ? $r('app.color.accent') : themeBorderColor(this.paperTheme),
-          })
-
-        Row({ space: 4 }) {
-          Circle().width(10).height(10).fill(this.accentDotA)
-          Circle().width(10).height(10).fill(this.accentDotB)
         }
-        .margin(6)
-      }
-      .width('100%')
-
-      Row({ space: 4 }) {
-        Text(this.title)
-          .fontSize(12)
-          .fontWeight(this.selected ? FontWeight.Bold : FontWeight.Medium)
-          .fontColor(this.selected ? $r('app.color.accent') : themeTextPrimary(this.paperTheme))
-          .maxLines(1)
-          .layoutWeight(1)
-        if (this.selected) {
-          SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-            .fontSize(14)
-            .fontColor([$r('app.color.accent')])
-        }
-      }
-      .width('100%')
-
-      Text(this.subtitle)
-        .fontSize(10)
-        .fontColor(themeTextSecondary(this.paperTheme))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
+        .height(62)
+
+        if (this.selected) {
+          Row() {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(10.5)
+              .fontColor([Color.White])
+          }
+          .width(20)
+          .height(20)
+          .borderRadius(10)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(themeAccentColor(this.themeId, this.isDarkMode))
+          .border({ width: 1.5, color: Color.White })
+          .margin({ top: 6, right: 6 })
+        }
+      }
+      .width('100%')
+      .height(62)
+      .clip(true)
+      .borderRadius({ topLeft: 13, topRight: 13 })
+
+      Column({ space: 3 }) {
+        Row({ space: 5 }) {
+          Text(this.title)
+            .fontSize(12.5)
+            .fontWeight(this.selected ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(
+              this.selected
+                ? themeAccentColor(this.activeThemeId, this.isDarkMode)
+                : getVisualSurface(this.activeThemeId, this.isDarkMode).textPrimary
+            )
+            .maxLines(1)
+            .layoutWeight(1)
+
+          Row({ space: 3 }) {
+            Circle().width(6.5).height(6.5).fill(this.accentDotA)
+            Circle().width(6.5).height(6.5).fill(this.accentDotB)
+            Circle().width(6.5).height(6.5).fill(this.accentDotC)
+          }
+        }
+        .width('100%')
+
+        Text(this.subtitle)
+          .fontSize(10)
+          .fontColor(getVisualSurface(this.activeThemeId, this.isDarkMode).textSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 9, right: 9, top: 7, bottom: 8 })
+      .backgroundColor(
+        this.selected
+          ? themeAccentSoftBg(this.activeThemeId, this.isDarkMode)
+          : themeCardSurface(this.activeThemeId, this.isDarkMode, this.translucentCards)
+      )
+      .borderRadius({ bottomLeft: 13, bottomRight: 13 })
     }
     .layoutWeight(1)
-    .padding(8)
     .borderRadius(14)
-    .backgroundColor(this.selected ? $r('app.color.accent_soft') : themeCardBg(this.paperTheme))
+    .clip(true)
     .border({
-      width: this.selected ? 1.2 : (this.paperTheme ? 0.75 : 0.5),
-      color: this.selected ? $r('app.color.accent') : themeBorderColor(this.paperTheme),
+      width: this.selected ? 1.8 : 0.85,
+      color: this.selected
+        ? themeAccentColor(this.activeThemeId, this.isDarkMode)
+        : themeCardRim(this.activeThemeId, this.isDarkMode, this.translucentCards),
+    })
+    .shadow({
+      radius: this.selected ? 10 : 4,
+      color: getVisualSurface(this.activeThemeId, this.isDarkMode).shadow,
+      offsetY: 2,
     })
     .onClick(() => {
+      HapticHelper.light();
       this.onPick();
     })
   }

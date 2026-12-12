@@ -2,23 +2,26 @@ import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { AwemeWork, CommentImageItem, CommentItem } from '../model/DouyinModels';
+import { HapticHelper } from '../utils/HapticHelper';
 import { formatCompactCount } from '../utils/JsonHelper';
 import { gridCoverUrl } from '../utils/MediaUrls';
 import {
   SPRING_POP_IN,
   activeLensGlideCurve,
   activeSwipePageCurve,
+  getVisualSurface,
   springToolbarTransition,
-  themeBorderColor,
-  themeCardBg,
+  themeAccentColor,
+  themeCardRim,
   themeCardShadow,
+  themeCardSurface,
   themeInputBg,
   themePillBg,
   themeTextPrimary,
-  themeTextSecondary,
   themeTextTertiary,
 } from '../utils/ThemeAndSpring';
 import { CommentPanelContent } from './CommentPanelContent';
+import { GlassReelCounter } from './GlassMotionKit';
 
 @Component
 export struct CommentsView {
@@ -28,9 +31,10 @@ export struct CommentsView {
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
   @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
   @StorageProp('motionStyle') motionStyle: string = 'bouncy';
+  @StorageProp('translucentCards') translucentCards: boolean = false;
 
   @Prop galleryWorks: AwemeWork[] = [];
-  @Prop targetAwemeId: string = '';
+  @Prop @Watch('onTargetIdChanged') targetAwemeId: string = '';
   @Prop comments: CommentItem[] = [];
   @Prop images: CommentImageItem[] = [];
   @Prop voiceCount: number = 0;
@@ -43,11 +47,13 @@ export struct CommentsView {
   @Prop busySavingImages: boolean = false;
   @Prop busySharing: boolean = false;
   @Prop @Watch('onSavedTickChanged') savedUpdateTick: number = 0;
+  @Prop isActiveTab: boolean = false;
 
   @Link previewImage: CommentImageItem | null;
 
   @State inputTarget: string = '';
   @State manualInputOpen: boolean = false;
+  @State subtitleExpanded: boolean = false;
 
   listScroller: Scroller = new Scroller();
   private quickWorksScroller: Scroller = new Scroller();
@@ -75,6 +81,10 @@ export struct CommentsView {
     // trigger child prop refresh
   }
 
+  onTargetIdChanged(): void {
+    this.subtitleExpanded = false;
+  }
+
   private effectiveInput(): string {
     return this.inputTarget || this.targetAwemeId;
   }
@@ -95,242 +105,338 @@ export struct CommentsView {
     return this.galleryWorks.slice(0, 24);
   }
 
+  private activeSubtitleText(): string {
+    const meta = this.activeWorkMeta();
+    if (!meta) {
+      return '';
+    }
+    return `@${meta.authorName || '作者'} · ${meta.title || this.targetAwemeId}`;
+  }
+
+  private subtitleLooksLong(): boolean {
+    return this.activeSubtitleText().length > 34;
+  }
+
   build() {
-    Column({ space: 10 }) {
-      // Compact Editorial Header
-      Row({ space: 8 }) {
-        Column({ space: 2 }) {
+    Column({ space: 0 }) {
+      // Transparent Floating Comments Header directly over the Full-Screen 60fps OpenGL ES 3.0 Living Shader
+      // Row 1: Title + Buttons (0% chance of overlap); Row 2: Dedicated 2-line collapsible work description!
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
           Row({ space: 6 }) {
             Text('评论')
               .fontSize(22)
               .fontWeight(FontWeight.Bold)
-              .fontColor(themeTextPrimary(this.paperTheme))
-            if (this.comments.length > 0) {
-              Text(
-                `${this.comments.length} 条 · ${this.images.length} 图${this.voiceCount > 0 ? ` · ${this.voiceCount} 语音` : ''}`
-              )
-                .fontSize(11)
-                .fontColor(themeTextSecondary(this.paperTheme))
-                .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
-                .backgroundColor(themePillBg(this.paperTheme))
-                .borderRadius(10)
-            }
-          }
-          if (this.activeWorkMeta() !== null) {
-            Text(`@${this.activeWorkMeta()?.authorName || '作者'} · ${this.activeWorkMeta()?.title || this.targetAwemeId}`)
-              .fontSize(11)
-              .fontColor(themeTextTertiary(this.paperTheme))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+              .fontColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk)
 
-        if (this.targetAwemeId) {
-          Button({ type: ButtonType.Circle }) {
-            if (this.loading) {
-              LoadingProgress().width(14).height(14).color($r('app.color.accent'))
-            } else {
-              SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                .fontSize(15)
-                .fontColor([themeTextPrimary(this.paperTheme)])
+            if (this.comments.length > 0) {
+              Row({ space: 4 }) {
+                GlassReelCounter({
+                  value: this.comments.length,
+                  suffix: '条',
+                  fontSizeVp: 11.5,
+                  textColor: getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk,
+                  animateOnMount: false,
+                })
+                if (this.images.length > 0) {
+                  Text(`· ${this.images.length}图`)
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInkSub)
+                }
+              }
+              .padding({ left: 8, right: 8, top: 1.5, bottom: 1.5 })
+              .backgroundColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBg)
+              .border({
+                width: 0.7,
+                color: getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBorder,
+              })
+              .borderRadius(10)
             }
           }
-          .width(34)
-          .height(34)
-          .backgroundColor(themeCardBg(this.paperTheme))
-          .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
-          .enabled(!this.loading)
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
+
+          if (this.targetAwemeId) {
+            Button({ type: ButtonType.Circle }) {
+              if (this.loading) {
+                LoadingProgress()
+                  .width(14)
+                  .height(14)
+                  .color(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk)
+              } else {
+                SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                  .fontSize(14)
+                  .fontColor([getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk])
+              }
+            }
+            .width(32)
+            .height(32)
+            .backgroundColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBg)
+            .border({
+              width: 0.8,
+              color: getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBorder,
+            })
+            .flexShrink(0)
+            .enabled(!this.loading)
+            .onClick(() => {
+              HapticHelper.light();
+              this.onLoadComments(this.targetAwemeId, true);
+            })
+          }
+
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.link'))
+                .fontSize(12.5)
+                .fontColor([
+                  this.manualInputOpen
+                    ? Color.White
+                    : getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk
+                ])
+              Text('链接查评')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(
+                  this.manualInputOpen
+                    ? Color.White
+                    : getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk
+                )
+                .maxLines(1)
+            }
+            .padding({ left: 10, right: 10 })
+          }
+          .height(32)
+          .backgroundColor(
+            this.manualInputOpen
+              ? themeAccentColor(this.galleryThemeId, this.isDarkMode)
+              : getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBg
+          )
+          .border({
+            width: 0.8,
+            color: this.manualInputOpen
+              ? themeAccentColor(this.galleryThemeId, this.isDarkMode)
+              : getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBorder,
+          })
+          .flexShrink(0)
           .onClick(() => {
-            this.onLoadComments(this.targetAwemeId, true);
+            HapticHelper.tick();
+            this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
+              this.manualInputOpen = !this.manualInputOpen;
+            });
           })
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
 
-        Button({ type: ButtonType.Capsule }) {
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.link'))
-              .fontSize(13)
-              .fontColor([this.manualInputOpen ? Color.White : themeTextPrimary(this.paperTheme)])
-            Text('链接查评')
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.manualInputOpen ? Color.White : themeTextPrimary(this.paperTheme))
-              .maxLines(1)
+        // Constrained Multi-line Work Description (max 2 lines folded, tap to expand/collapse — never overlaps buttons!)
+        if (this.activeWorkMeta() !== null) {
+          Row({ space: 6 }) {
+            Text(this.activeSubtitleText())
+              .fontSize(11.5)
+              .lineHeight(16.5)
+              .fontColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInkSub)
+              .maxLines(this.subtitleExpanded ? 6 : 2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            if (this.subtitleLooksLong()) {
+              Text(this.subtitleExpanded ? '收起' : '展开')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .backgroundColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBg)
+                .border({
+                  width: 0.65,
+                  color: getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBorder,
+                })
+                .borderRadius(9)
+                .flexShrink(0)
+            }
           }
-          .padding({ left: 10, right: 10 })
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
+          .onClick(() => {
+            if (this.subtitleLooksLong()) {
+              HapticHelper.tick();
+              this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
+                this.subtitleExpanded = !this.subtitleExpanded;
+              });
+            }
+          })
         }
-        .height(34)
-        .backgroundColor(this.manualInputOpen ? $r('app.color.accent') : themeCardBg(this.paperTheme))
-        .border({ width: this.paperTheme && !this.manualInputOpen ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
-        .flexShrink(0)
-        .onClick(() => {
-          this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
-            this.manualInputOpen = !this.manualInputOpen;
-          });
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 4 })
+      .backgroundColor(Color.Transparent)
+
+      // Comments Workspace Body
+      Column({ space: 10 }) {
+        // Expandable Manual URL / AwemeID Input Card
+        if (this.manualInputOpen || this.galleryWorks.length === 0) {
+          Row({ space: 8 }) {
+            TextInput({
+              placeholder: '粘贴抖音作品链接或作品 ID',
+              text: this.effectiveInput(),
+            })
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(13)
+              .fontColor(themeTextPrimary(this.paperTheme, this.galleryThemeId, this.isDarkMode))
+              .placeholderColor(themeTextTertiary(this.paperTheme, this.galleryThemeId, this.isDarkMode))
+              .backgroundColor(themeInputBg(this.paperTheme, this.galleryThemeId, this.isDarkMode, this.translucentCards))
+              .borderRadius(12)
+              .onChange((val: string) => {
+                this.inputTarget = val;
+                this.onTargetChange(val);
+              })
+
+            PasteButton({
+              icon: PasteIconStyle.LINES,
+              buttonType: ButtonType.Circle,
+            })
+              .width(36)
+              .height(36)
+              .iconSize(15)
+              .iconColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
+              .backgroundColor(themePillBg(this.paperTheme, this.galleryThemeId, this.isDarkMode, this.translucentCards))
+              .onClick((_ev: ClickEvent, res: PasteButtonOnClickResult) => {
+                if (res === PasteButtonOnClickResult.SUCCESS) {
+                  HapticHelper.light();
+                  pasteboard.getSystemPasteboard().getData().then((d: pasteboard.PasteData) => {
+                    const t = d.getPrimaryText();
+                    if (t && t.trim()) {
+                      this.inputTarget = t.trim();
+                      this.onTargetChange(t.trim());
+                      this.onLoadComments(t.trim(), false);
+                    }
+                  }).catch(() => {});
+                }
+              })
+
+            Button(this.loading ? '加载中' : '加载')
+              .height(36)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .backgroundColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
+              .borderRadius(18)
+              .padding({ left: 16, right: 16 })
+              .enabled(!this.loading && this.effectiveInput().trim().length > 0)
+              .onClick(() => {
+                HapticHelper.light();
+                this.manualInputOpen = false;
+                this.onLoadComments(this.effectiveInput(), false);
+              })
+          }
+          .width('100%')
+          .padding(10)
+          .backgroundColor(themeCardSurface(this.galleryThemeId, this.isDarkMode, this.translucentCards))
+          .border({ width: 0.85, color: themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards) })
+          .borderRadius(16)
+          .shadow({ radius: 8, color: themeCardShadow(this.isDarkMode, this.paperTheme, this.galleryThemeId), offsetY: 2 })
+          .transition(springToolbarTransition(this.motionStyle))
+        }
+
+        // Gallery Works Quick Cover Ribbon (1-tap switch between works)
+        if (this.recentQuickWorks().length > 0) {
+          Scroll(this.quickWorksScroller) {
+            Row({ space: 8 }) {
+              ForEach(this.recentQuickWorks(), (w: AwemeWork) => {
+                Stack({ alignContent: Alignment.BottomStart }) {
+                  Image(gridCoverUrl(w))
+                    .width('100%')
+                    .height('100%')
+                    .autoResize(true)
+                    .objectFit(ImageFit.Cover)
+                    .draggable(false)
+
+                  if (w.commentCount > 0) {
+                    Text(formatCompactCount(w.commentCount))
+                      .fontSize(8.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Color.White)
+                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                      .backgroundColor('rgba(0,0,0,0.62)')
+                      .borderRadius(5)
+                      .margin(3)
+                  }
+                }
+                .width(52)
+                .height(68)
+                .borderRadius(10)
+                .clip(true)
+                .border({
+                  width: this.targetAwemeId === w.awemeId ? 2.2 : 0.75,
+                  color: this.targetAwemeId === w.awemeId
+                    ? themeAccentColor(this.galleryThemeId, this.isDarkMode)
+                    : themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards),
+                })
+                .opacity(this.targetAwemeId && this.targetAwemeId !== w.awemeId ? 0.74 : 1.0)
+                .onClick(() => {
+                  HapticHelper.tick();
+                  this.inputTarget = w.awemeId;
+                  this.onTargetChange(w.awemeId);
+                  this.onLoadComments(w.awemeId, false);
+                })
+              }, (w: AwemeWork) => `qwork_${w.awemeId}_${this.targetAwemeId === w.awemeId ? 1 : 0}_${this.galleryThemeId}`)
+            }
+            .padding({ right: 8 })
+          }
+          .width('100%')
+          .align(Alignment.Start)
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+          .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(14) })
+        }
+
+        // Main Shared Comments + Image Gallery Body
+        CommentPanelContent({
+          comments: this.comments,
+          images: this.images,
+          voiceCount: this.voiceCount,
+          loading: this.loading,
+          loadingMore: this.loadingMore,
+          hasMore: this.hasMore,
+          rateLimited: this.rateLimited,
+          loadingReplyCid: this.loadingReplyCid,
+          warningMsg: this.warningMsg,
+          busySavingImages: this.busySavingImages,
+          busySharing: this.busySharing,
+          savedUpdateTick: this.savedUpdateTick,
+          sheetMode: false,
+          emptyHint: this.targetAwemeId ? '暂无评论' : (this.galleryWorks.length > 0 ? '点上方作品封面查看热评' : '先解析作品，或点右上角输入链接'),
+          emptySubHint: this.targetAwemeId ? '' : '已启用单页 20 条柔和防风控请求与本地磁盘缓存，避免触发限流',
+          previewImage: $previewImage,
+          listScroller: this.listScroller,
+          onToggleOrLoadReplies: (cid: string, more: boolean) => {
+            this.onToggleOrLoadReplies(cid, more);
+          },
+          onLoadMoreComments: () => {
+            this.onLoadMoreComments();
+          },
+          onRefreshComments: () => {
+            if (this.targetAwemeId) {
+              this.onLoadComments(this.targetAwemeId, true);
+            }
+          },
+          onSaveSelectedToGallery: (ctx: common.UIAbilityContext, keys: string[]) => {
+            this.onSaveSelectedToGallery(ctx, keys);
+          },
+          onShareSelectedImages: (ctx: common.UIAbilityContext, keys: string[]) => {
+            this.onShareSelectedImages(ctx, keys);
+          },
         })
       }
       .width('100%')
-
-      // Expandable Manual URL / AwemeID Input Card
-      if (this.manualInputOpen || this.galleryWorks.length === 0) {
-        Row({ space: 8 }) {
-          TextInput({
-            placeholder: '粘贴抖音作品链接或作品 ID',
-            text: this.effectiveInput(),
-          })
-            .layoutWeight(1)
-            .height(36)
-            .fontSize(13)
-            .fontColor(themeTextPrimary(this.paperTheme))
-            .placeholderColor(themeTextTertiary(this.paperTheme))
-            .backgroundColor(themeInputBg(this.paperTheme))
-            .borderRadius(12)
-            .onChange((val: string) => {
-              this.inputTarget = val;
-              this.onTargetChange(val);
-            })
-
-          PasteButton({
-            icon: PasteIconStyle.LINES,
-            buttonType: ButtonType.Circle,
-          })
-            .width(36)
-            .height(36)
-            .iconSize(15)
-            .iconColor($r('app.color.accent'))
-            .backgroundColor(themePillBg(this.paperTheme))
-            .onClick((_ev: ClickEvent, res: PasteButtonOnClickResult) => {
-              if (res === PasteButtonOnClickResult.SUCCESS) {
-                pasteboard.getSystemPasteboard().getData().then((d: pasteboard.PasteData) => {
-                  const t = d.getPrimaryText();
-                  if (t && t.trim()) {
-                    this.inputTarget = t.trim();
-                    this.onTargetChange(t.trim());
-                    this.onLoadComments(t.trim(), false);
-                  }
-                }).catch(() => {
-                  // ignore
-                });
-              }
-            })
-
-          Button(this.loading ? '加载中' : '加载')
-            .height(36)
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Color.White)
-            .backgroundColor($r('app.color.accent'))
-            .borderRadius(18)
-            .padding({ left: 16, right: 16 })
-            .enabled(!this.loading && this.effectiveInput().trim().length > 0)
-            .onClick(() => {
-              this.manualInputOpen = false;
-              this.onLoadComments(this.effectiveInput(), false);
-            })
-        }
-        .width('100%')
-        .padding(10)
-        .backgroundColor(themeCardBg(this.paperTheme))
-        .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
-        .borderRadius(16)
-        .shadow({ radius: 8, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
-        .transition(springToolbarTransition())
-      }
-
-      // Gallery Works Quick Cover Ribbon (1-tap switch between works without pasting IDs!)
-      if (this.recentQuickWorks().length > 0) {
-        Scroll(this.quickWorksScroller) {
-          Row({ space: 8 }) {
-            ForEach(this.recentQuickWorks(), (w: AwemeWork) => {
-              Stack({ alignContent: Alignment.BottomStart }) {
-                Image(gridCoverUrl(w))
-                  .width('100%')
-                  .height('100%')
-                  .autoResize(true)
-                  .objectFit(ImageFit.Cover)
-                  .draggable(false)
-
-                if (w.commentCount > 0) {
-                  Text(formatCompactCount(w.commentCount))
-                    .fontSize(8.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Color.White)
-                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                    .backgroundColor('rgba(0,0,0,0.62)')
-                    .borderRadius(5)
-                    .margin(3)
-                }
-              }
-              .width(52)
-              .height(68)
-              .borderRadius(10)
-              .clip(true)
-              .border({
-                width: this.targetAwemeId === w.awemeId ? 2.2 : 0.6,
-                color: this.targetAwemeId === w.awemeId
-                  ? $r('app.color.accent')
-                  : (this.paperTheme ? themeBorderColor(this.paperTheme) : 'rgba(15,23,42,0.10)'),
-              })
-              .opacity(this.targetAwemeId && this.targetAwemeId !== w.awemeId ? 0.72 : 1.0)
-              .onClick(() => {
-                this.inputTarget = w.awemeId;
-                this.onTargetChange(w.awemeId);
-                this.onLoadComments(w.awemeId, false);
-              })
-            }, (w: AwemeWork) => `qwork_${w.awemeId}_${this.targetAwemeId === w.awemeId ? 1 : 0}`)
-          }
-          .padding({ right: 8 })
-        }
-        .width('100%')
-        .align(Alignment.Start)
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(14) })
-      }
-
-      // Main Shared Comments + Image Gallery Body
-      CommentPanelContent({
-        comments: this.comments,
-        images: this.images,
-        voiceCount: this.voiceCount,
-        loading: this.loading,
-        loadingMore: this.loadingMore,
-        hasMore: this.hasMore,
-        rateLimited: this.rateLimited,
-        loadingReplyCid: this.loadingReplyCid,
-        warningMsg: this.warningMsg,
-        busySavingImages: this.busySavingImages,
-        busySharing: this.busySharing,
-        savedUpdateTick: this.savedUpdateTick,
-        sheetMode: false,
-        emptyHint: this.targetAwemeId ? '暂无评论' : (this.galleryWorks.length > 0 ? '点上方作品封面查看热评' : '先解析作品，或点右上角输入链接'),
-        emptySubHint: this.targetAwemeId ? '' : '已启用单页 20 条柔和防风控请求与本地磁盘缓存，避免触发限流',
-        previewImage: $previewImage,
-        listScroller: this.listScroller,
-        onToggleOrLoadReplies: (cid: string, more: boolean) => {
-          this.onToggleOrLoadReplies(cid, more);
-        },
-        onLoadMoreComments: () => {
-          this.onLoadMoreComments();
-        },
-        onRefreshComments: () => {
-          if (this.targetAwemeId) {
-            this.onLoadComments(this.targetAwemeId, true);
-          }
-        },
-        onSaveSelectedToGallery: (ctx: common.UIAbilityContext, keys: string[]) => {
-          this.onSaveSelectedToGallery(ctx, keys);
-        },
-        onShareSelectedImages: (ctx: common.UIAbilityContext, keys: string[]) => {
-          this.onShareSelectedImages(ctx, keys);
-        },
-      })
+      .layoutWeight(1)
+      .padding({ left: 16, right: 16, top: 10, bottom: 0 })
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: this.topSafeHeight + 8, bottom: 0 })
-    .backgroundColor(this.paperTheme ? Color.Transparent : $r('app.color.page_bg'))
+    .backgroundColor(Color.Transparent)
   }
 }
 
@@ -465,6 +571,7 @@ export struct CommentImageLightbox {
                     GestureMode.Exclusive,
                     TapGesture({ count: 2 })
                       .onAction(() => {
+                        HapticHelper.light();
                         this.getUIContext().animateTo({ curve: activeLensGlideCurve() }, () => {
                           this.zoomScale = this.zoomScale > 1.05 ? 1.0 : 2.2;
                         });
@@ -493,6 +600,9 @@ export struct CommentImageLightbox {
       .onAnimationStart((_idx: number, targetIdx: number) => {
         const list = this.getDisplayList();
         if (targetIdx >= 0 && targetIdx < list.length) {
+          if (targetIdx !== this.currentIndex) {
+            HapticHelper.tick();
+          }
           this.currentIndex = targetIdx;
           this.zoomScale = 1.0;
           this.resaveUnlockedKey = '';
@@ -508,7 +618,6 @@ export struct CommentImageLightbox {
       })
 
       Row({ space: 10 }) {
-        // Direct System Share without saving to album
         Button({ type: ButtonType.Capsule }) {
           Row({ space: 6 }) {
             if (this.busySharing) {
@@ -529,6 +638,7 @@ export struct CommentImageLightbox {
         .backgroundColor('#262830')
         .enabled(!this.busySharing)
         .onClick(() => {
+          HapticHelper.light();
           const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
           this.onShareImage(ctx, this.currentItem().key);
         })
@@ -568,6 +678,7 @@ export struct CommentImageLightbox {
             .enabled(!this.busySaving)
             .onClick((_ev: ClickEvent, result: SaveButtonOnClickResult) => {
               if (result === SaveButtonOnClickResult.SUCCESS) {
+                HapticHelper.light();
                 const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
                 this.onSaveImage(ctx, this.currentItem().key);
               }

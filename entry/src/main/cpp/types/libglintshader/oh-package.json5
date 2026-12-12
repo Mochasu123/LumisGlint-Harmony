@@ -1,0 +1,6 @@
+{
+  "name": "libglintshader.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "Zero-dependency OpenGL ES 3.0 GPU procedural GLSL shader engine for LumisGlint"
+}

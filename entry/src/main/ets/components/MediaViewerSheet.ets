@@ -7,6 +7,7 @@ import { MovingPhotoView, MovingPhotoViewController, photoAccessHelper } from '@
 import { AwemeWork, GalleryTag, MediaAssetItem, ViewerTheme } from '../model/DouyinModels';
 import { MediaDownloadService } from '../service/MediaDownloadService';
 import { ArrayDataSource } from '../utils/ArrayDataSource';
+import { HapticHelper } from '../utils/HapticHelper';
 import { formatCompactCount } from '../utils/JsonHelper';
 import {
   cleanImageUrl,
@@ -20,9 +21,12 @@ import {
   SPRING_DISMISS_BACK,
   SPRING_HEART_BURST,
   activeSwipePageCurve,
+  getVisualSurface,
   glassUltraThinLens,
   springBadgeTransition,
   springSheetSlideUpTransition,
+  themeAccentColor,
+  themeHeaderIsDark,
 } from '../utils/ThemeAndSpring';
 
 const MAX_ZOOM = 5.0;
@@ -62,6 +66,7 @@ export struct MediaViewerSheet {
   @StorageProp('topSafeHeight') topSafeHeight: number = 38;
   @StorageProp('bottomSafeHeight') bottomSafeHeight: number = 24;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
   @StorageProp('motionStyle') motionStyle: string = 'bouncy';
 
   @Prop @Watch('onWorkUpdated') work: AwemeWork = new AwemeWork();
@@ -920,6 +925,7 @@ export struct MediaViewerSheet {
     if (idx < 0 || idx >= this.work.assets.length || idx === this.slideIndex) {
       return;
     }
+    HapticHelper.tick();
     this.lastFilmstripSyncMs = Date.now();
     this.onSlideChanged(idx);
     this.swiperController.changeIndex(idx, false);
@@ -1227,7 +1233,14 @@ export struct MediaViewerSheet {
       ((this.work.musicUrls?.length ?? 0) > 0 || (this.work.localMusicPath?.length ?? 0) > 0);
   }
 
+  private isShaderCanvas(): boolean {
+    return this.viewerTheme === 'shader';
+  }
+
   private lightTheme(): boolean {
+    if (this.viewerTheme === 'shader') {
+      return !themeHeaderIsDark(this.galleryThemeId, this.isDarkMode);
+    }
     if (this.viewerTheme === 'light') {
       return true;
     }
@@ -1242,32 +1255,55 @@ export struct MediaViewerSheet {
   }
 
   private fg(): string {
+    if (this.isShaderCanvas()) {
+      return getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk;
+    }
     return this.useLightSurface() ? '#111827' : '#FFFFFF';
   }
 
   private fgSecondary(): string {
+    if (this.isShaderCanvas()) {
+      return getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInkSub;
+    }
     return this.useLightSurface() ? '#4B5563' : '#D1D5DB';
   }
 
   private barBg(): string {
+    if (this.isShaderCanvas()) {
+      return themeHeaderIsDark(this.galleryThemeId, this.isDarkMode)
+        ? 'rgba(12, 14, 22, 0.34)'
+        : 'rgba(255, 255, 255, 0.42)';
+    }
     return this.useLightSurface() ? '#F9FAFB' : '#121318';
   }
 
   private barDivider(): string {
+    if (this.isShaderCanvas()) {
+      return getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBorder;
+    }
     return this.useLightSurface() ? 'rgba(15,23,42,0.08)' : 'rgba(255,255,255,0.08)';
   }
 
   /** Unified pill background shared by both top bar and bottom bar controls. */
   private pillBg(): string {
+    if (this.isShaderCanvas()) {
+      return getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBg;
+    }
     return this.useLightSurface() ? '#EBECEF' : '#262830';
   }
 
-  /** Opaque equivalent for SecurityComponent SaveButton (matches pillBg identically and guarantees contrast). */
+  /** Opaque equivalent for SecurityComponent SaveButton (matches theme & guarantees contrast). */
   private saveBtnBg(): string {
+    if (this.isShaderCanvas()) {
+      return themeAccentColor(this.galleryThemeId, this.isDarkMode);
+    }
     return this.lightTheme() ? '#EBECEF' : '#262830';
   }
 
   private saveBtnFg(): string {
+    if (this.isShaderCanvas()) {
+      return '#FFFFFF';
+    }
     return this.lightTheme() ? '#111827' : '#FFFFFF';
   }
 
@@ -1304,6 +1340,7 @@ export struct MediaViewerSheet {
   }
 
   private triggerFavoriteTap(): void {
+    HapticHelper.light();
     this.onToggleFavorite(this.work);
     this.favPulseScale = 1.28;
     this.getUIContext().animateTo({ curve: SPRING_HEART_BURST }, () => {
@@ -2473,6 +2510,7 @@ export struct MediaViewerSheet {
             .onActionEnd((ev: GestureEvent) => {
               this.dismissDragging = false;
               if (this.dismissDragY > 115 || ev.velocityY > 650) {
+                HapticHelper.light();
                 this.onClose();
               } else {
                 this.getUIContext().animateTo({ curve: SPRING_DISMISS_BACK }, () => {
@@ -2516,9 +2554,11 @@ export struct MediaViewerSheet {
     .width('100%')
     .height('100%')
     .backgroundColor(
-      this.useLightSurface()
-        ? `rgba(255,255,255,${this.backdropOpacity().toFixed(2)})`
-        : `rgba(0,0,0,${this.backdropOpacity().toFixed(2)})`
+      this.isShaderCanvas()
+        ? Color.Transparent
+        : (this.useLightSurface()
+          ? `rgba(255,255,255,${this.backdropOpacity().toFixed(2)})`
+          : `rgba(0,0,0,${this.backdropOpacity().toFixed(2)})`)
     )
     .animation({ duration: 160, curve: Curve.EaseInOut })
   }

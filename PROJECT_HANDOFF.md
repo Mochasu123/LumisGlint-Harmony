@@ -1,6 +1,6 @@
 # 拾光影（HarmonyOS NEXT 客户端）开发与设计交接文档
 
-> **文档最后更新**：2026-12-09（Lumis 2.0 全面焕新：3-Tab 架构 `画廊 / 评论 / 设置` + 全屏沉浸「漫游」层、零残留高速直享、彩色标签与 `HdsColorPicker`、防风控分页评论与原比例缩略图、6 款画册光影与线性/灵动双弹簧）  
+> **文档最后更新**：2026-12-13（Lumis 2.5 全面焕新：原生 C++17 OpenGL ES 3.0 实时流光与冰水碎裂 NDK 引擎 `libglintshader.so`、全页无边界实时流光底图、2-Tab `画廊 / 评论` + 右上角齿轮「设置」全屏层、画廊三态视图含 120Hz 王者万象棋质感「炫光大卡」+ 音视频自动播 + 真随机洗牌 + 冰水碎裂离场 + 长按 3D 透视抖动菜单、网格 6 维排序含随机、大图「流光背景」画布、隐藏粘贴框开关、4 阶线性马达触感与液态玻璃动效组件库）  
 > 本文档面向 AI 编程助手与后续开发者，用于在**独立对话**中无缝接手「拾光影」鸿蒙原生客户端的开发、调试与打包工作。  
 > **重要说明**：本项目已从原混合仓库 `C:\Workspace\CodeApply\douyin-downloader\harmonyos` 独立拆分至 `C:\Workspace\CodeApply\shiguangying-harmony`，**与 PC 桌面端彻底解耦、独立运行**（无需连接 PC 后端）。
 
@@ -14,13 +14,13 @@
 | **Git 远端** | `origin`：`https://github.com/Mochasu123/LumisGlint-Harmony.git`（主分支 `main`） |
 | **Bundle Name** | `com.mochasu.douyindownloader` |
 | **项目目录** | `C:\Workspace\CodeApply\shiguangying-harmony` |
-| **技术栈** | HarmonyOS NEXT 原生 ArkTS / ArkUI（API `26.0.1`，`UIDesignKit` / `ArkWeb` / `ShareKit` / `AssetStoreKit` / `CryptoArchitectureKit` / `MediaLibraryKit` / `MediaKit` / `ImageKit` / `CoreFileKit` / `NetworkKit`） |
+| **技术栈** | HarmonyOS NEXT 原生 ArkTS / ArkUI + NDK C++17 / OpenGL ES 3.0 / EGL（API `26.0.1`，`libglintshader.so`、`UIDesignKit` / `ArkWeb` / `ShareKit` / `AssetStoreKit` / `CryptoArchitectureKit` / `MediaLibraryKit` / `MediaKit` / `ImageKit` / `CoreFileKit` / `NetworkKit` / `SensorServiceKit` / `BasicServicesKit`） |
 | **入口 Ability** | 主应用 `EntryAbility`（`entryability/EntryAbility.ets`）；系统分享扩展 `ShareAbility`（`shareability/ShareAbility.ets`，`ShareExtensionAbility`） |
 | **图标与视觉** | 柔和雾蓝晴空渐变 + 极简白色圆角光圈分层图标 + 288px 超椭圆透明启动图（`AppScope` & `entry`） |
-| **外观与动效** | 跟随系统 / 浅色 / 深色（17 组语义化 Token）+ 可选 **「棉纸暖白（Paper）」画册光** + 原生 120Hz **欠阻尼弹簧物理** |
+| **外观与动效** | 跟随系统 / 浅色 / 深色（17 组语义 Token）+ 6 款浅/深双套实时 OpenGL ES 3.0 流光 Shader 主题 + 经典实色/透底晶格双卡片模式 + 灵动/线性 120Hz 双弹簧物理 + 4 阶线性马达触觉 |
 | **真机调试设备** | Huawei Mate 80 Pro（HarmonyOS 7.0.0.130，API 26.0.1；无线调试 `hdc` 部署，签名 HAP：`entry/build/default/outputs/default/entry-default-signed.hap`） |
 | **DevEco / SDK 路径** | `C:\Program Files\Huawei\DevEco Studio`（`hdc.exe` 位于 `C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe`，已从旧路径 `C:\Tools` 迁移） |
-| **安全敏感文件** | `build-profile.json5` 内含本机调试签名证书路径与密码，**已写入 `.gitignore`，严禁编辑、暂存或提交到任何仓库**；仓库内提供脱敏模板 `build-profile.example.json5` |
+| **安全敏感文件** | 根目录 `build-profile.json5` 内含本机调试签名证书路径与密码，**已写入 `.gitignore`，严禁编辑、暂存或提交到任何仓库**；仓库内提供脱敏模板 `build-profile.example.json5`（注：模块级 `entry/build-profile.json5` 仅含 CMake NDK 与构建选项，不含密钥，正常随仓管理） |
 
 ---
 
@@ -28,7 +28,7 @@
 
 ```text
 shiguangying-harmony/
-├── .gitignore                        # 屏蔽 build-profile.json5、build/、.hvigor/、oh_modules/
+├── .gitignore                        # 屏蔽根 build-profile.json5、build/、.hvigor/、oh_modules/、.cxx/
 ├── build-profile.example.json5       # 构建配置脱敏模板
 ├── build-profile.json5               # [本地私有] 含真实调试签名配置，严禁改动或提交
 ├── PROJECT_HANDOFF.md                # 本文档（项目全景交接与调试手册）
@@ -38,56 +38,71 @@ shiguangying-harmony/
 │   └── resources/base/
 │       ├── element/string.json       # app_name = "拾光影"
 │       └── media/                    # 分层图标 background.png / foreground.png
-└── entry/src/main/
-    ├── module.json5                  # 权限声明、EntryAbility + ShareAbility (ShareExtensionAbility) 注册
-    ├── resources/
-    │   ├── base/element/
-    │   │   ├── color.json            # 浅色模式 17 项语义配色 Token
-    │   │   ├── float.json
-    │   │   └── string.json           # EntryAbility_label = "拾光影"
-    │   ├── base/media/               # 图标资源 + 288px 圆角 startIcon.png
-    │   ├── base/profile/
-    │   │   ├── backup_config.json
-    │   │   └── main_pages.json       # 页面清单：pages/Index、pages/ShareReceiver
-    │   └── dark/element/color.json   # 深色模式 17 项语义配色 Token
-    └── ets/
-        ├── entryability/
-        │   └── EntryAbility.ets      # 应用冷启动、themeMode/paperGlow 同步、Share Want 路由、onBackground 落盘
-        ├── entrybackupability/
-        │   └── EntryBackupAbility.ets
-        ├── shareability/
-        │   └── ShareAbility.ets      # ShareExtensionAbility：抖音内「分享 → 拾光影」承载入口（不跳转主 App）
-        ├── model/
-        │   └── DouyinModels.ets      # 核心模型（AwemeWork 含 tagIds/favorited、GalleryTag、ShareOutcome、StorageSummary、CommentItem、CommentsLoadResult 等）
-        ├── pages/
-        │   ├── Index.ets             # 主框架（4-Tab HdsTabs `画廊/漫游/评论/设置`、Paper 底层微光、隐藏 ArkWeb 桥、冷启动清理 share_tmp、评论共享磁盘缓存、查看器/作者/标签/存储/灯箱/自适应液态玻璃 Toast）
-        │   └── ShareReceiver.ets     # 系统分享扩展页：独立后台解析入库、失败重试/跳转指引、成功直接关闭返回抖音
-        ├── components/
-        │   ├── ParseView.ets         # 「画廊」Tab 0（6 分类含「收藏」、彩色标签筛选条、2 列画册/3 列纯图切换、纵深视差 Swiper、长按分享/标签/收藏、批量贴标签/直享/缓存/移除、液态玻璃悬浮粘贴胶囊）
-        │   ├── DouyinFeedView.ets    # 「漫游」Tab 1（独立一级 Tab 禁外层横滑、双击收藏+120Hz 弹簧红心、长按 2× 倍速、实况内联播放、抖音式底部 66% 评论半屏抽屉+视频顶缩 34%、纯净全屏隐底栏、标签筛选与直享）
-        │   ├── CommentPanelContent.ets # 共享评论核心（LazyForEach 虚拟化、`LiquidGlassSegmentBar` 热评/图库丝滑横滑、本地搜词+带图筛选、触底柔和分页、评论图直享/存相册）
-        │   ├── CommentsView.ets      # 「评论」Tab 2（画廊封面横滑快切条、折叠搜索框、CommentPanelContent 与支持直享/弹簧缩放的独立灯箱 CommentImageLightbox）
-        │   ├── MediaViewerSheet.ets  # 媒体预览页（下拉阻尼回弹关闭、顶部收藏/标签点、底部直享/选存、AVPlayer+XComponent、实况循环/预取、胶片条快跳、BGM 播放与导出）
-        │   ├── TagManagerSheet.ets   # 彩色标签与调色器弹窗（单作品/批量贴标/标签库管理、8 枚 iOS 语义色点 + API 26 原生 HdsColorPicker 网格/色谱/滑块）
-        │   ├── StorageManageSheet.ets# 存储与本地缓存管理弹窗（替代原「记录」Tab：可视化占用条、视频/图文/失效筛选、搜索、批量清沙箱、清评论缓存、补齐离线缓存）
-        │   ├── SettingsView.ets      # 「设置」Tab 3（Apple/HarmonyOS 分组卡片、28vp 彩色图标徽章、可视化主题卡、外观与光影/采集解析/画廊存储/维护重置）
-        │   ├── LiquidGlassControls.ets # 共享动效与视觉原语（`computeDepthMotion`、`LiquidGlassSegmentBar`、`SettingsIconBadge`、`ThemeStyleCard`）
-        │   ├── AuthorProfileSheet.ets# 作者主页抽屉（资料卡 + 统计 + 3D 弹簧卡片网格 + 分页加载 + 全部导入，完整适配棉纸主题）
-        │   └── SpringPaperEffects.ets# 原生静态 PaperAmbientBackdrop 径向微光层 + SpringTouchCard 3D 欠阻尼按压回弹容器
-        ├── service/
-        │   ├── DouyinWebBridge.ets   # ArkWeb 桌面容器签名桥（含 `runWithCommentGuard` 防风控节流队列：串行并发=1、1.2–2.4s 随机抖动、60s 滑动窗上限、20s 熔断冷却与单页 20 条评论加载）
-        │   ├── MediaDownloadService.ets # 下载器（100MB maxLimit、MP4 校验、WebP/HEIC 转 SDR JPEG、60B 实况打包、10s 无损裁帧、直享临时拉取辅助 `downloadSingleAssetToTempDir` / `ensureMergedLivePhotoForShare`）
-        │   ├── ShareService.ets      # 系统直享服务（ShareKit 零拷贝共享视频 MP4 / 60B 实况图 / GIF / 静图、与相册保存解耦、cacheDir/share_tmp 三重延时+冷启动自动清零）
-        │   ├── SecureCookieStore.ets # 基于 AssetStoreKit 硬件密钥库 + CryptoArchitectureKit AES-256-GCM 的 Cookie 密文存储（旧明文自动迁移清理）
-        │   └── StorageService.ets    # 索引/详情拆分存储（持久化 tagIds/favorited、gallery_tags.json、comments_cache/<id>.json 30 作品 24h LRU 磁盘缓存、computeStorageSummary 与跨进程原子写）
-        └── utils/
-            ├── ArrayDataSource.ets   # LazyForEach 通用 IDataSource 封装
-            ├── JsonHelper.ets        # 安全 JSON 提取、sanitizeFileName、sanitizeGalleryTitle（防 401）
-            ├── LivePhotoPacker.ets   # 华为/鸿蒙单文件 60B LIVE_ 实况图合并/拆包、MP4 多轨时长解析与纯 ArkTS moov 无损裁帧
-            ├── MediaExtractor.ets    # 抖音 JSON 提取（无水印 JPEG/高码率视频过滤、H264 实况优先、配乐/评论/语音统计）
-            ├── MediaUrls.ets         # 封面/缩略图/原图 URL 优选、抖音链接过期检测、渐进解码 sourceSize 计算
-            ├── ThemeAndSpring.ets    # 棉纸暖白（Paper）语义色板函数 + 原生 120Hz 欠阻尼弹簧曲线与非对称 TransitionEffect 构建器
-            └── UrlParser.ets         # 分享口令提取、短链 RCP 重定向解析（带内存缓存）、作品/用户/合集/音乐路由识别
+└── entry/
+    ├── build-profile.json5           # 模块构建配置（externalNativeOptions 指向 CMakeLists.txt，-std=c++17 -O2）
+    ├── oh-package.json5              # 模块依赖（注册本地 NDK 类型包 libglintshader.so）
+    ├── oh-package-lock.json5         # 模块依赖锁（锁定 libglintshader.so）
+    └── src/main/
+        ├── module.json5              # 权限声明（含 ohos.permission.VIBRATE）、EntryAbility + ShareAbility 注册
+        ├── cpp/                      # 原生 C++17 OpenGL ES 3.0 流光 & 冰水碎裂 NDK 渲染引擎
+        │   ├── CMakeLists.txt        # 编译 libglintshader.so（链接 ace_napi / EGL / GLESv3 / native_window / hilog_ndk）
+        │   ├── glintshader.cpp       # 单 EGLContext 多 Surface 独立 60fps 渲染线程、6 套浅/深流光着色器、冰水碎裂离场着色器
+        │   └── types/libglintshader/
+        │       ├── index.d.ts        # N-API ArkTS 类型声明（attachSurface / resize / update / detach / attachShatterSurface / triggerShatter）
+        │       └── oh-package.json5
+        ├── resources/
+        │   ├── base/element/
+        │   │   ├── color.json        # 浅色模式 17 项语义配色 Token
+        │   │   ├── float.json
+        │   │   └── string.json       # EntryAbility_label = "拾光影"
+        │   ├── base/media/           # 图标资源 + 288px 圆角 startIcon.png
+        │   ├── base/profile/
+        │   │   ├── backup_config.json
+        │   │   └── main_pages.json   # 页面清单：pages/Index、pages/ShareReceiver
+        │   └── dark/element/color.json # 深色模式 17 项语义配色 Token
+        └── ets/
+            ├── entryability/
+            │   └── EntryAbility.ets  # 应用冷启动、themeMode/galleryTheme/translucentCards/hapticFeedback 同步、Share Want 路由、onBackground 落盘
+            ├── entrybackupability/
+            │   └── EntryBackupAbility.ets
+            ├── shareability/
+            │   └── ShareAbility.ets  # ShareExtensionAbility：抖音内「分享 → 拾光影」承载入口（不跳转主 App）
+            ├── model/
+            │   └── DouyinModels.ets  # 核心模型（WorkSortMode 6 维排序、GalleryViewMode 三态、ViewerTheme 含 'shader'、AppPreferences 含 hidePasteCapsule/translucentCards/hapticFeedback）
+            ├── pages/
+            │   ├── Index.ets         # 主框架（根部 zIndex(0) 全屏 60fps LivingShaderBackdrop、2-Tab 透明底栏 `画廊/评论`、zIndex(30) 漫游层、zIndex(35) 全屏设置层、查看器/作者/标签/存储/灯箱、GlassToasterOverlay）
+            │   └── ShareReceiver.ets # 系统分享扩展页：独立后台解析入库、失败重试/跳转指引、成功直接关闭返回抖音
+            ├── components/
+            │   ├── ParseView.ets     # 「画廊」Tab 0（透明浮顶栏滚动渐隐/展开、右上角设置齿轮+红点、2列/3列/炫光大卡三态切换、6 维排序与大卡顶栏真随机洗牌按钮、GalleryWorkCard 长按 3D 透视抖动菜单、可隐藏的粘贴胶囊）
+            │   ├── TalentCardShowcase.ets # 120Hz 王者万象棋质感「炫光大卡」舞台（三槽位纯 GPU 变换、~38vp 左右邻卡探出、纳秒级 Fisher-Yates 真随机洗牌、XComponentType.TEXTURE 视频带声自动播、图文 BGM 自动播、0.34x 截图驱动 GLES 3.0 冰水碎裂离场）
+            │   ├── LivingShaderBackdrop.ets # 双轨动态背景组件（'header'/'preview' 走原生 GLES 3.0 XComponent(TEXTURE)，'ambient' 走 taskpool 静态烘焙纹理）
+            │   ├── ShaderWorker.ets  # @Concurrent taskpool 后台静帧 GPU 氛围纹理烘焙器（computeGlintShaderBuffer）
+            │   ├── GlassMotionKit.ets # 液态玻璃动效组件库（GlassToasterOverlay 含 4s 撤销胶囊、GlassSwapText、GlassReelCounter、GlassCheckbox、GlassSlideToConfirm、GlassConfirmModal、GalleryGlassSearchBar）
+            │   ├── DouyinFeedView.ets # 全屏沉浸「漫游」层（双击收藏+120Hz 弹簧红心、长按 2× 倍速、实况内联播、抖音式 66% 评论半屏抽屉、textShadow 无框字形投影）
+            │   ├── CommentPanelContent.ets # 共享评论核心（LazyForEach 虚拟化、LiquidGlassSegmentBar、本地搜词+带图筛选、触底分页、评论图直享/存相册）
+            │   ├── CommentsView.ets  # 「评论」Tab 1（透明浮顶栏、Row 1 标题+操作与 Row 2 限宽 2 行可展开作品简介防重叠、封面快切条、紧凑磨砂空态卡与灯箱）
+            │   ├── MediaViewerSheet.ets # 媒体预览页（4 档画布含 'shader' 透明流光背景、下拉阻尼回弹关闭、顶部收藏/标签/评论、底栏选存/直享/保存、AVPlayer+XComponent、胶片条快跳、BGM 播放导出）
+            │   ├── TagManagerSheet.ets # 彩色标签与调色器弹窗（单作品/批量贴标、8 枚 iOS 语义色点 + API 26 原生 HdsColorPicker + 滑动行删除与弹窗确认）
+            │   ├── StorageManageSheet.ets # 存储与本地缓存管理弹窗（可视化占用条、筛选搜索、批量清沙箱、清评论缓存、补齐离线缓存、弹窗内嵌确认框）
+            │   ├── SettingsView.ets  # 全屏「设置」层（由画廊右上角齿轮进入，顶部 `<` 返回 + Lumis 2.5 徽标、6 款实时 GLES 主题预览卡、晶格卡片/触觉/4 档大图画布/隐藏粘贴框开关、滑动确认危险操作）
+            │   ├── LiquidGlassControls.ets # 共享动效与视觉原语（computeDepthMotion、LiquidGlassSegmentBar、SettingsIconBadge、ThemeStyleCard 实时 GLES 预览、SwipeableGlassRow）
+            │   ├── AuthorProfileSheet.ets # 作者主页全屏抽屉（透明承接底层全屏流光、资料卡 + 统计 + 3D 弹簧卡片网格 + 分页加载 + 全部导入）
+            │   └── SpringPaperEffects.ets # 原生静态径向微光回退层 + SpringTouchCard 3D 欠阻尼按压回弹容器
+            ├── service/
+            │   ├── DouyinWebBridge.ets # ArkWeb 桌面容器签名桥（含 runWithCommentGuard 防风控节流队列、64KB 分片传输、3 次自动重试、验证码自动提层）
+            │   ├── MediaDownloadService.ets # 下载器（100MB maxLimit、MP4 校验、WebP/HEIC 转 SDR JPEG、60B 实况打包、10s 无损裁帧、直享临时拉取）
+            │   ├── ShareService.ets  # 系统直享服务（ShareKit 零拷贝共享视频 MP4 / 60B 实况图 / GIF / 静图、cacheDir/share_tmp 三重自动清零）
+            │   ├── SecureCookieStore.ets # 基于 AssetStoreKit 硬件密钥库 + CryptoArchitectureKit AES-256-GCM 的 Cookie 密文存储
+            │   └── StorageService.ets # 索引/详情拆分存储（持久化 tagIds/favorited、galleryViewMode/translucentCards/hapticFeedback/hidePasteCapsule、30 作品 24h 评论缓存与跨进程原子写）
+            └── utils/
+                ├── ArrayDataSource.ets # LazyForEach 通用 IDataSource 封装
+                ├── HapticHelper.ets  # 4 阶线性马达触觉反馈引擎（tick / light / medium / heavy，遵循 hapticFeedback 开关）
+                ├── JsonHelper.ets    # 安全 JSON 提取、sanitizeFileName、sanitizeGalleryTitle（防 401）
+                ├── LivePhotoPacker.ets # 华为/鸿蒙单文件 60B LIVE_ 实况图合并/拆包、MP4 多轨时长解析与纯 ArkTS moov 无损裁帧
+                ├── MediaExtractor.ets # 抖音 JSON 提取（无水印 JPEG/高码率视频过滤、H264 实况优先、配乐/评论/语音统计）
+                ├── MediaUrls.ets     # 封面/缩略图/原图 URL 优选、抖音链接过期检测、渐进解码 sourceSize 计算
+                ├── ThemeAndSpring.ets # 6 款浅/深光影语义色板、TalentFoilPalette 炫光金属渐变、themeOnShaderInk、双弹簧物理与非对称转场
+                └── UrlParser.ets     # 分享口令提取、短链 RCP 重定向解析、作品/用户/合集/音乐路由识别
 ```
 
 ---
@@ -120,29 +135,38 @@ shiguangying-harmony/
   - `sanitizeGalleryTitle()` 清洗非法标题并在标题类 `401` 时回退纯 ASCII；
   - 针对 HarmonyOS `0 < duration ≤ 10s` 校验：轻微超时（`≤ 10.5s` 或视频轨 `≤ 10s` 且总时长 `≤ 11.5s`）在 `moov` 层纯 ArkTS 无损裁帧至 `≤ 10000ms`（必要时 `9900ms` 重试）；长视频自动回退完整 `PhotoType.VIDEO` 写入相册。
 
-### 4. 核心 UI / 交互架构（Lumis 2.0）
-- **3-Tab 极简导航 + 全屏沉浸「漫游」层**：主界面采用 API 26 `HdsTabs`（`0: 画廊 / 1: 评论 / 2: 设置`，原「记录」Tab 退役为设置内「存储与缓存管理」弹窗；`ShareReceiver.ets` 设置跳转同步对齐 `openTab: 2`）。「漫游」（`DouyinFeedView.ets`）保留全部完整功能并作为 `zIndex(30)` 独立全屏层覆盖底栏（从画廊顶栏「漫游」胶囊或长按卡片「从这里开始漫游」进入，顶部极简 `<` 或侧滑退出并完整保留画廊滚动位置），彻底避免嵌套在横向 Tab 容器中与多图横滑抢手势。
-- **评论页缩略图原比例防畸变**：HarmonyOS `Image.sourceSize({ width, height })` 会按指定像素强制非等比拉伸解码，因此评论页顶部封面快切条（`CommentsView.ets`）、单条评论/楼中楼配图与 3 列评论图库（`CommentPanelContent.ets`）全部移除固定正方形/定比 `sourceSize`，改用 `.autoResize(true)` + `.objectFit(ImageFit.Cover)`；单图评论配图按 `img.width / img.height` 真实比例自适应容器（0.58–1.65 限幅）；`MediaUrls.ets` 在宽高未知时回退 `NO_RESIZE` 绝不硬拉正方形。
-- **零残留高速系统直享（`ShareService.ets`）**：严格按原介质分享（视频→MP4、实况→华为 60B 单文件 Moving Photo JPEG、GIF→GIF、静图→JPEG/PNG）；已缓存文件零拷贝 `fileUri` + 零解码 `thumbnailUri` 走 HarmonyOS `ShareKit`（多图批量自动使用 `SharePreviewMode.DEFAULT` 轻量预览并发准备，加速系统分享面板与应用列表浮出）；未缓存文件落 `cacheDir/share_tmp` 并在 `dismiss`/`shareCompleted` +9s、90s 兜底及冷启动自动清空；完全独立于相册保存。
-- **画廊首页（`ParseView.ets`）& 彩色标签系统（`TagManagerSheet.ets`）**：
-  - 6 分类（`全部 / 收藏 / 视频 / 图文 / 实况 / 未存`）× 彩色标签组合筛选，支持 2 列画册 / 3 列纯图切换；长按菜单已移除多余「预览作品」，多图分享明确提示批量项数（非压缩打包，而是系统多文件批量分享）；
-  - iOS 风格 8 枚语义色点 + API 26 原生 `HdsColorPicker`（网格/色谱/滑块 + 常用色持久化）；
-  - 右下悬浮快捷粘贴胶囊采用高不透明磨砂底（`rgba(...,0.95)` + `BlurStyle.COMPONENT_THICK`）配高对比 `#0A59F7` 安全控件 `PasteButton`，彻底避免背景卡片文字透底干扰。
-- **一级「漫游」Tab（`DouyinFeedView.ets`）**：
-  - 进入自动隐底栏实现真全屏铺满，顶部左上角提供半透玻璃返回钮；**双击画面 = 收藏**（触点 120Hz 弹簧红心），**长按边缘 = 2.0× 倍速**，图文实况内联播放；
-  - 点评论弹出抖音式 66% 底部磨砂半屏抽屉，上方视频平滑缩至 34% 并继续播放；AVPlayer `videoScaleType` 在 `prepared` 态设置。
-- **防风控评论系统（`DouyinWebBridge.ets` + `CommentPanelContent.ets` + `CommentsView.ets`）**：
-  - 单次请求固定 1 页 20 条，`LazyForEach` 虚拟化 + 触底按需翻页；`runWithCommentGuard` 串行队列（并发=1、1.2–2.4s 随机抖动、60s 上限 12 次、20s 冷却熔断）+ 30 作品 / 24h 磁盘共享缓存。
-- **媒体查看器（`MediaViewerSheet.ets`）& 设置/存储（`SettingsView.ets` + `StorageManageSheet.ets`）**：
-  - 顶栏作者胶囊自适应省略（`layoutWeight(1)`），确保 `[1/N]`、收藏、标签与**「评论」按钮**永不溢出；多图底栏将**「选存」置于缩略图行左侧**、**分辨率置于左下角**、右侧保留分享与保存；
-  - 缩略图采用专用 144px 解码上限（`filmstripSourceSize`）+ 拖动期 55ms 节流合并同步 + 停滑后才触发实况加载 + 本地图片消除双层重复解码 + 去除 240ms 人为延迟，弹窗浮出与缩略图拖滑达 120fps 顺滑体验。
+### 4. 核心 UI / 交互架构（Lumis 2.5）
+- **全页底层实时流光 + 2-Tab 极简底栏 + 右上角「设置」全屏层**：
+  - `Index.ets` 在根部 `zIndex(0)` 铺满单一 60fps `LivingShaderBackdrop`（与所有页面共用同一 EGL Surface，零重复开销），主界面底栏精简为 **2-Tab** API 26 `HdsTabs`（`0: 画廊 / 1: 评论`，透明 `maskColor: '#00000000'`）；画廊、评论、作者主页、设置及大图查看器（`shader` 模式）中未被作品/控件占据的区域全部自然透出流动光影。
+  - 原「设置」Tab 迁出为 `zIndex(35)` 全屏独立覆层（从画廊顶栏右上角齿轮 `sys.symbol.gearshape_fill` 进入，带 Cookie 未验琥珀色小点；`ShareReceiver.ets` 跳转 `openTab >= 2` 自动打开设置层），「漫游」（`DouyinFeedView.ets`）继续作为 `zIndex(30)` 独立全屏层覆盖底栏。
+- **画廊三态视图与「炫光大卡」（`ParseView.ets` + `TalentCardShowcase.ets`）**：
+  - 支持 **2 列画册（`album`）→ 3 列纯图（`compact`）→ 1 卡「炫光大卡」（`card`）** 循环切换，顶栏悬浮透明随滚动渐变折展。
+  - **2/3 列网格增强**：支持 6 维排序（入库时间倒序/正序、发布时间倒序/正序、点赞优先、**随机排列 `random`**）；独立 `GalleryWorkCard` 组件在长按时触发 **3 拍 3D 透视抖动动画（~210ms）** 后再弹出上下文菜单；设置中新增 **「隐藏首页右下角粘贴框」（`hidePasteCapsule`）** 开关，隐藏时同步自动居中大卡底部导航胶囊。
+  - **120Hz 王者万象棋质感「炫光大卡」（`TalentCardShowcase.ets`）**：
+    - 采用三槽位响应式 `@Component` 舞台（`TalentPeekCard` + `TalentHeroCard` + `TalentCardDeckView`），左右相邻卡探出 ~38vp，拖拽与翻页仅做纯 GPU 属性变换（`translate` / `scale` / `rotateY` / `opacity`），彻底消除父级 `@State` 重绘渐变/阴影导致的掉帧；大卡周遭底层仅叠加柔和影院暗角（`0.11–0.24`），保留流光层次与主题墨色一致的状态栏。
+    - **真随机洗牌**：每次切入大卡或点击顶栏 `🔀` 按钮（大卡模式下替换排序按钮位）均使用 `systemDateTime.getTime(true)` 纳秒熵 + Xorshift + `Math.random()` 执行 Fisher-Yates 洗牌，且避开与上次首卡重复。
+    - **音视频自动播放**：视频卡使用 `XComponentType.TEXTURE` 内联自动带声播放（自适应横/竖屏缩放，切卡时严格 `await pendingVideoRelease` 释放旧 `AVPlayer` 杜绝 `5400102` 报错）；图文卡自动带声播放背景配乐并支持右下角静音切换。
+    - **原生 GLES 3.0 冰水碎裂离场特效**：静默预捕获活跃卡片 `0.34x` `componentSnapshot`（BGRA→RGBA 通道换序），划走或点击 `<`/`>` 翻页时直接送入 `libglintshader.so` 的 `triggerShatter`，在透明 `XComponent(TEXTURE)` 覆层上将卡片实时碎裂成带色散的 Voronoi 冰晶并融化为冰水顺着滑动方向流走（0.76s + Reinhard 高光柔和压制防过曝）。
+- **大图预览页（`MediaViewerSheet.ets`）& 4 档查看画布**：
+  - 设置 → 大图查看画布扩展为 **4 档**：`跟随外观（auto）/ 流光背景（shader）/ 纯黑影院（dark）/ 纯白留白（light）`。选择 **流光背景** 时，主舞台透明隐藏底层 Tab 栏以无损透出根部实时流光，顶栏与底栏切换高可读半透磨砂胶囊；其余保持 120fps 缩略图节流、顶栏 `layoutWeight(1)` 防溢出与底栏「选存/分辨率/分享/保存」布局。
+- **评论页（`CommentsView.ets` + `CommentPanelContent.ets`）& 漫游层（`DouyinFeedView.ets`）精修**：
+  - 评论页顶栏透明承接全屏流光，并将 **Row 1（标题+操作按钮）** 与 **Row 2（独立限宽多行作品简介，最多 2 行折叠并配 `展开/收起` 胶囊）** 分行布局，彻底解决长标题与右上角按钮重叠问题；空态卡改用紧凑磨砂卡片，评论缩略图延续 `.autoResize(true)` + 原比例防畸变策略与 `runWithCommentGuard` 防风控节流队列（30 作品 / 24h 磁盘缓存）。
+  - 漫游层将所有 `Text.shadow()` 替换为紧贴字形的 `.textShadow()`，并移除裸 `SymbolGlyph` 上的 `.shadow()`，彻底消除文字与图标外圈矩形方框；保留双击收藏 120Hz 红心、长按 2× 倍速、实况内联播与 66% 底部评论半屏抽屉。
+- **液态玻璃动效组件库（`GlassMotionKit.ets`）& 4 阶线性马达触感（`HapticHelper.ets`）**：
+  - 沉淀 `GlassToasterOverlay`（4 秒撤销胶囊 + `GlassToastBus`）、`GlassSwapText`、`GlassReelCounter`、`GlassCheckbox`、`GlassSlideToConfirm`（危险操作滑动确认）、`GlassConfirmModal`、`GalleryGlassSearchBar`；全链路接入 `HapticHelper` 4 阶震感（`tick / light / medium / heavy`，支持设置页一键关闭）。
+- **零残留高速系统直享（`ShareService.ets`）& 彩色标签（`TagManagerSheet.ets`）**：
+  - 严格按原介质分享（视频→MP4、实况→华为 60B 单文件 Moving Photo JPEG、GIF→GIF、静图→JPEG/PNG）；已缓存零拷贝 `fileUri` 走 `ShareKit`，未缓存落 `cacheDir/share_tmp` 三重自动清零；8 枚 iOS 语义色点 + API 26 `HdsColorPicker` + `SwipeableGlassRow` 左滑删除。
 
-### 5. 6 款画册光影质感与原生 120Hz 双弹簧物理
-沉淀在 [ThemeAndSpring.ets](entry/src/main/ets/utils/ThemeAndSpring.ets) 与 [SpringPaperEffects.ets](entry/src/main/ets/components/SpringPaperEffects.ets)：
-- **6 款画册光影质感（`GalleryAmbientTheme`）**：
-  - 在 **设置 → 外观与光影 → 画册光影质感** 2×3 卡片阵中选择：**晴空纯净**（现代雾蓝）、**棉纸暖白**（杏青双角宣纸光）、**雾霭青瓷**（宋瓷冰青冷玉）、**晚樱柔粉**（暮樱丝绸香槟霞）、**暮林松影**（晨雾苔绿麦穗光）、**月光石板**（北欧银蓝美术馆）；全部采用原生静态 GPU 多层 `radialGradient`（静止 0% 空转），联动全应用底色、卡片半透、细线边框、墨色与底栏遮罩；深色模式、查看器与「漫游」始终保持纯色零偏色画布。
-- **双弹簧物理模式（`MotionSpringStyle`）**：
-  - 在 **设置 → 外观与光影 → 交互弹簧物理** 随时切换 **灵动轻弹**（欠阻尼弹性微回弹）与 **线性弹簧**（临界阻尼平滑直达、零回弹晃动），即时同步覆盖 `SpringTouchCard`、所有 `Swiper`、`LiquidGlassSegmentBar` 与弹窗/抽屉转场。
+### 5. 原生 C++17 OpenGL ES 3.0 流光引擎、冰水碎裂 Shader 与 120Hz 双弹簧
+沉淀在 [glintshader.cpp](entry/src/main/cpp/glintshader.cpp)、[LivingShaderBackdrop.ets](entry/src/main/ets/components/LivingShaderBackdrop.ets)、[ShaderWorker.ets](entry/src/main/ets/components/ShaderWorker.ets) 与 [ThemeAndSpring.ets](entry/src/main/ets/utils/ThemeAndSpring.ets)：
+- **原生 NDK `libglintshader.so` 渲染架构**：
+  - 单 `EGLContext` + 多 `EGLSurface` 独立 C++ 渲染线程（60fps、`eglSwapInterval(0)`），前台背景与设置页预览卡复用同一上下文；当无活跃动画或切后台时通过 `std::condition_variable::wait` 彻底休眠（**0% 静止 CPU/GPU 功耗**）；画布分辨率按真实竖屏比例上限 `≤ 1280px` 缩放避免拉伸畸变。
+  - **6 款浅/深双套实时流光着色器（`GalleryAmbientTheme`）**：`0: sky（晴空纯净）`、`1: paper（流光宣纸）`、`2: celadon（雾光玉青）`、`3: blossom（丝绒绯红）`、`4: sage（树影年轮）`、`5: slate（月光石板）`。搭配设置内 **「透底晶格卡片」（`translucentCards`）**（纯 GPU 无 `backdropBlur` 零掉帧）与 **灵动轻弹 / 线性弹簧（`MotionSpringStyle`）** 双物理曲线。
+  - **双轨回退**：`'header'` / `'preview'` 走原生 GLES 3.0 `XComponent(TEXTURE)`；`'ambient'` 走 `@Concurrent` `taskpool` 后台静帧烘焙 `PixelMap`（`ShaderWorker.ets`）。
+- **已真机验证的鸿蒙 ArkUI / NDK 关键避坑记录**：
+  1. **3D 变换内播放视频黑屏**：`XComponentType.SURFACE` 独立挖洞图层在 `rotateY` + `borderRadius` + `clip(true)` 下会渲染黑屏且无法被 `componentSnapshot` 截获；凡需 3D 动效/圆角裁切/截图的场景一律使用 `XComponentType.TEXTURE`。
+  2. **ArkUI V1 `@Builder` 值参不响应更新**：`@Builder` 直接传递对象值参数（如 `w: AwemeWork`）时，父状态替换对象引用不会驱动子视图刷新；卡片舞台等动态槽位务必拆分为独立 `@Component` 并用 `@Prop` 绑定父 `@State`。
+  3. **深色/视频浮层文字方框**：在透明底 `Text` 上调用通用 `.shadow()` 会为组件矩形外框投射阴影方框，务必改用 `.textShadow({ radius, color, offsetX, offsetY })`，且不要对裸 `SymbolGlyph` 加矩形 `.shadow()`。
 
 ---
 
@@ -160,7 +184,7 @@ Get-Content build.log -Tail 40
 编译产物：`C:\Workspace\CodeApply\shiguangying-harmony\entry\build\default\outputs\default\entry-default-signed.hap`
 
 ### 2. 无线调试连接、安装、拉起与抓日志
-> **注意**：直接调用 SDK 的 `hdc.exe`（路径已迁至 `C:\Program Files\Huawei\DevEco Studio\...`），不要用 `devecocli device`/`run`；无线调试易断开，每组命令前建议先执行 `tconn`。将 `<PORT>` 替换为手机当前无线调试端口（最近一次使用为 `192.168.3.4:44487`）。若手机处于锁屏状态，`aa start` 会返回错误码 `10106102`，此时请勿循环重试，提示用户解锁即可。
+> **注意**：直接调用 SDK 的 `hdc.exe`（路径已迁至 `C:\Program Files\Huawei\DevEco Studio\...`），不要用 `devecocli device`/`run`；无线调试易断开，每组命令前建议先执行 `tconn`。将 `<PORT>` 替换为手机当前无线调试端口（最近一次使用为 `192.168.3.4:33681`）。若手机处于锁屏状态，`aa start` 会返回错误码 `10106102`，此时请勿循环重试，提示用户解锁即可。
 
 ```powershell
 $hdc = "C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe"
@@ -172,7 +196,7 @@ $t = "192.168.3.4:<PORT>"
 & $hdc -t $t shell aa start -a EntryAbility -b com.mochasu.douyindownloader
 Start-Sleep -Seconds 3
 & $hdc -t $t shell "pidof com.mochasu.douyindownloader"
-& $hdc -t $t shell "hilog -x | grep -iE 'DouyinBridge|DouyinMedia|DouyinTabs|DouyinFeed|ShareAbility|ShareReceiver|JS_ERROR|RuntimeError' | tail -n 30"
+& $hdc -t $t shell "hilog -x | grep -iE 'GlintShaderGL|TalentCard|DouyinBridge|DouyinMedia|DouyinTabs|DouyinFeed|ShareAbility|ShareReceiver|JS_ERROR|RuntimeError' | tail -n 30"
 ```
 
 ### 3. 截屏与 UI 布局树排查
@@ -193,12 +217,12 @@ Start-Sleep -Seconds 3
 - **`6cc795c`（2026-12-03）**：本地优先拆分存储、自动后台离线缓存、无水印高码率过滤、`AVPlayer + XComponent` 查看器重构、AssetStoreKit 加密 Cookie、画廊首页升级与冷启动优化（详见 [OPTIMIZATION_NOTES_2026-12-03.md](OPTIMIZATION_NOTES_2026-12-03.md)）。
 - **`2f924ad`（2026-12-05）**：新增 `ShareExtensionAbility`（抖音系统分享原地静默解析并自动关窗回抖音、冷启动 3 次自动重试防 403/Failed to fetch）、修复单/多图缩放与逐页动态分辨率、移除画廊右下角「已缓存」角标。
 - **`0e8155c`（2026-12-06）**：新增全屏沉浸「刷抖音模式」（覆盖隐藏底部 Tab 栏、视频/图文配乐单击暂停、多图横滑防串页、状态栏文字自适应）、可选「棉纸暖白（Paper）」画册光影主题、原生 120Hz 欠阻尼弹簧物理（卡片 3D 按压回弹 + 全局非对称转场）、柔和切页曲线、记录页三分类左右滑与「多选」按钮防截断修复。
-
-- **`Lumis 2.0`（2026-12-10）**：精简底栏为 3-Tab（`画廊 / 评论 / 设置`）并将原「记录」Tab 重构为设置内 `StorageManageSheet`；新增零残留高速原介质系统直享 `ShareService`；新增画廊彩色标签系统（8 预设 + API 26 `HdsColorPicker`）；完善全屏沉浸「漫游」层（双击收藏红心、长按 2× 倍速、内联实况、`RoamGallerySwiper` 多图顺滑横滑、抖音式底部半屏评论抽屉与无框排版顶栏）；重构防风控单页评论引擎 + 30 作品磁盘缓存 + `LazyForEach` + 原比例评论配图；新增 6 款画册光影质感与线性/灵动双弹簧物理，优化大图预览页布局与 120fps 缩略图、180ms 极速冷启动。
+- **`630ae06` / `Lumis 2.0`（2026-12-10）**：精简底栏为 3-Tab（`画廊 / 评论 / 设置`）并将原「记录」Tab 重构为设置内 `StorageManageSheet`；新增零残留高速原介质系统直享 `ShareService`；新增画廊彩色标签系统（8 预设 + API 26 `HdsColorPicker`）；完善全屏沉浸「漫游」层（双击收藏红心、长按 2× 倍速、内联实况、`RoamGallerySwiper` 多图顺滑横滑、抖音式底部半屏评论抽屉与无框排版顶栏）；重构防风控单页评论引擎 + 30 作品磁盘缓存 + `LazyForEach` + 原比例评论配图；新增 6 款画册光影质感与线性/灵动双弹簧物理，优化大图预览页布局与 120fps 缩略图、180ms 极速冷启动。
+- **`Lumis 2.5`（2026-12-13）**：自研原生 C++17 OpenGL ES 3.0 流光与冰水碎裂 NDK 引擎 `libglintshader.so`（6 套浅/深实时流光着色器 + 0% 静止功耗休眠 + 透明冰水碎裂离场着色器）；全页底层铺满单一 60fps 实时流光背景；底栏精简为 2-Tab（`画廊 / 评论`）并将「设置」移至画廊右上角齿轮进入的全屏层；新增画廊第三态 120Hz 王者万象棋质感「炫光大卡」（三槽位纯 GPU 变换、纳秒级 Fisher-Yates 真随机洗牌、`XComponentType.TEXTURE` 视频带声自动播、图文 BGM 自动播、0.34x 截图驱动 GLES 3.0 冰水碎裂滑走特效）；网格 2/3 列新增入库/发布正倒序与随机排序，新增卡片长按 3D 透视抖动菜单与隐藏右下角粘贴胶囊开关；大图查看画布新增「流光背景（`shader`）」选项；沉淀 `GlassMotionKit` 液态玻璃组件库与 `HapticHelper` 4 阶线性马达触感；修复评论顶栏标题重叠（2 行折叠简介）与漫游文字/图标方框投影（`textShadow`）。
 
 ### 后续可推进方向
 - 合集 / 音乐页专属解析入口优化与离线单文件实况导入相册工具。
-- 若继续维护 Git 仓库，注意每次提交前执行 `git checkout -- oh-package-lock.json5` 丢弃构建工具偶发写入的 `addonSdk: false` 锁文件噪音，且**永远不要改动或提交 `build-profile.json5`**。
+- 若继续维护 Git 仓库，注意每次提交前执行 `git checkout -- oh-package-lock.json5` 丢弃构建工具偶发写入的 `addonSdk: false` 锁文件噪音，且**永远不要改动或提交根目录 `build-profile.json5`**。
 
 ---
 

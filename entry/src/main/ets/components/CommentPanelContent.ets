@@ -1,19 +1,29 @@
 import { common } from '@kit.AbilityKit';
 import { CommentImageItem, CommentItem } from '../model/DouyinModels';
 import { ArrayDataSource } from '../utils/ArrayDataSource';
+import { HapticHelper } from '../utils/HapticHelper';
 import { formatCompactCount } from '../utils/JsonHelper';
 import {
   SPRING_POP_IN,
   activeSwipePageCurve,
+  themeAccentColor,
+  themeAccentSoftBg,
   themeBorderColor,
   themeCardBg,
+  themeCardRim,
+  themeCardShadow,
+  themeCardSurface,
   themeDividerColor,
+  themeHeaderIsDark,
   themeInputBg,
+  themeOnShaderInk,
+  themeOnShaderSubInk,
   themePillBg,
   themeTextPrimary,
   themeTextSecondary,
   themeTextTertiary,
 } from '../utils/ThemeAndSpring';
+import { GlassCheckbox } from './GlassMotionKit';
 import { computeDepthMotion, LiquidGlassSegmentBar } from './LiquidGlassControls';
 
 /**
@@ -34,6 +44,7 @@ export struct CommentPanelContent {
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
   @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
   @StorageProp('motionStyle') motionStyle: string = 'bouncy';
+  @StorageProp('translucentCards') translucentCards: boolean = false;
 
   @Prop @Watch('onCommentsDataChanged') comments: CommentItem[] = [];
   @Prop @Watch('onImagesDataChanged') images: CommentImageItem[] = [];
@@ -450,7 +461,7 @@ export struct CommentPanelContent {
               LoadingProgress()
                 .width(12)
                 .height(12)
-                .color($r('app.color.accent'))
+                .color(themeAccentColor(this.galleryThemeId, this.isDarkMode))
               Text('正在安全加载回复…')
                 .fontSize(11)
                 .fontColor(themeTextSecondary(this.usePaper()))
@@ -460,10 +471,10 @@ export struct CommentPanelContent {
               Text(`展开 ${Math.max(c.replyCount, c.replies.length)} 条回复`)
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.accent'))
+                .fontColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
               SymbolGlyph($r('sys.symbol.chevron_down'))
                 .fontSize(11)
-                .fontColor([$r('app.color.accent')])
+                .fontColor([themeAccentColor(this.galleryThemeId, this.isDarkMode)])
             }
             .padding({ top: 3, bottom: 3, right: 8 })
             .onClick(() => {
@@ -474,7 +485,7 @@ export struct CommentPanelContent {
               Text('加载更多回复')
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.accent'))
+                .fontColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
                 .padding({ top: 3, bottom: 3, right: 8 })
                 .onClick(() => {
                   this.onToggleOrLoadReplies(c.cid, true);
@@ -503,9 +514,12 @@ export struct CommentPanelContent {
     .backgroundColor(
       this.sheetMode
         ? (this.isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.035)')
-        : themeCardBg(this.usePaper())
+        : themeCardSurface(this.galleryThemeId, this.isDarkMode, this.translucentCards)
     )
-    .border({ width: this.usePaper() ? 0.75 : 0, color: themeBorderColor(this.usePaper()) })
+    .border({
+      width: this.sheetMode ? 0 : 0.8,
+      color: themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards),
+    })
     .borderRadius(16)
   }
 
@@ -536,7 +550,7 @@ export struct CommentPanelContent {
           counts: [this.comments.length, this.images.length],
           activeIndex: this.subTabIndex,
           continuousIndex: this.swipeContinuousIdx,
-          darkOverlay: false,
+          darkOverlay: !this.sheetMode && themeHeaderIsDark(this.galleryThemeId, this.isDarkMode),
           barHeight: 34,
           onSelect: (idx: number) => {
             this.switchSubTab(idx);
@@ -553,10 +567,18 @@ export struct CommentPanelContent {
               .padding({ left: 10, right: 10 })
           }
           .height(34)
-          .backgroundColor(this.onlyWithImages ? $r('app.color.accent_soft') : themeCardBg(this.usePaper()))
-          .border({ width: this.usePaper() && !this.onlyWithImages ? 0.75 : 0, color: themeBorderColor(this.usePaper()) })
+          .backgroundColor(
+            this.onlyWithImages
+              ? themeAccentSoftBg(this.galleryThemeId, this.isDarkMode)
+              : themeCardSurface(this.galleryThemeId, this.isDarkMode, this.translucentCards)
+          )
+          .border({
+            width: !this.onlyWithImages ? 0.8 : 0,
+            color: themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards),
+          })
           .flexShrink(0)
           .onClick(() => {
+            HapticHelper.light();
             this.onlyWithImages = !this.onlyWithImages;
             this.rebuildCommentSource();
           })
@@ -564,14 +586,26 @@ export struct CommentPanelContent {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(14)
-              .fontColor([this.localSearchOpen || this.localKeyword ? $r('app.color.accent') : themeTextSecondary(this.usePaper())])
+              .fontColor([
+                this.localSearchOpen || this.localKeyword
+                  ? themeAccentColor(this.galleryThemeId, this.isDarkMode)
+                  : themeTextSecondary(this.usePaper())
+              ])
           }
           .width(34)
           .height(34)
-          .backgroundColor(this.localSearchOpen || this.localKeyword ? $r('app.color.accent_soft') : themeCardBg(this.usePaper()))
-          .border({ width: this.usePaper() && !(this.localSearchOpen || this.localKeyword) ? 0.75 : 0, color: themeBorderColor(this.usePaper()) })
+          .backgroundColor(
+            this.localSearchOpen || this.localKeyword
+              ? themeAccentSoftBg(this.galleryThemeId, this.isDarkMode)
+              : themeCardSurface(this.galleryThemeId, this.isDarkMode, this.translucentCards)
+          )
+          .border({
+            width: !(this.localSearchOpen || this.localKeyword) ? 0.8 : 0,
+            color: themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards),
+          })
           .flexShrink(0)
           .onClick(() => {
+            HapticHelper.tick();
             this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
               this.localSearchOpen = !this.localSearchOpen;
               if (!this.localSearchOpen && this.localKeyword) {
@@ -633,49 +667,65 @@ export struct CommentPanelContent {
               LoadingProgress()
                 .width(28)
                 .height(28)
-                .color($r('app.color.accent'))
+                .color(this.sheetMode ? themeAccentColor(this.galleryThemeId, this.isDarkMode) : themeOnShaderInk(this.galleryThemeId, this.isDarkMode))
               Text('正在加载首屏热评…')
                 .fontSize(13)
-                .fontColor(themeTextSecondary(this.usePaper()))
+                .fontColor(this.sheetMode ? themeTextSecondary(this.usePaper()) : themeOnShaderSubInk(this.galleryThemeId, this.isDarkMode))
             }
             .width('100%')
             .layoutWeight(1)
             .justifyContent(FlexAlign.Center)
           } else if (this.filteredCount === 0) {
-            Column({ space: 8 }) {
-              Column() {
-                SymbolGlyph($r('sys.symbol.message'))
-                  .fontSize(22)
-                  .fontColor([$r('app.color.accent')])
-              }
-              .width(48)
-              .height(48)
-              .borderRadius(24)
-              .backgroundColor($r('app.color.accent_soft'))
-              .justifyContent(FlexAlign.Center)
+            // Compact floating glass empty card so full-screen live shader remains richly visible around it!
+            Column() {
+              Column({ space: 8 }) {
+                Column() {
+                  SymbolGlyph($r('sys.symbol.message'))
+                    .fontSize(22)
+                    .fontColor([themeAccentColor(this.galleryThemeId, this.isDarkMode)])
+                }
+                .width(48)
+                .height(48)
+                .borderRadius(24)
+                .backgroundColor(themeAccentSoftBg(this.galleryThemeId, this.isDarkMode))
+                .justifyContent(FlexAlign.Center)
 
-              Text(
-                this.onlyWithImages || this.localKeyword.trim()
-                  ? '没有符合筛选条件的评论'
-                  : (this.emptyHint || '暂无评论')
-              )
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(themeTextSecondary(this.usePaper()))
-                .textAlign(TextAlign.Center)
-
-              if (!this.onlyWithImages && !this.localKeyword.trim() && this.emptySubHint) {
-                Text(this.emptySubHint)
-                  .fontSize(11.5)
-                  .fontColor(themeTextTertiary(this.usePaper()))
+                Text(
+                  this.onlyWithImages || this.localKeyword.trim()
+                    ? '没有符合筛选条件的评论'
+                    : (this.emptyHint || '暂无评论')
+                )
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(themeTextPrimary(this.usePaper(), this.galleryThemeId, this.isDarkMode))
                   .textAlign(TextAlign.Center)
-                  .padding({ left: 28, right: 28 })
+
+                if (!this.onlyWithImages && !this.localKeyword.trim() && this.emptySubHint) {
+                  Text(this.emptySubHint)
+                    .fontSize(11.5)
+                    .lineHeight(17)
+                    .fontColor(themeTextSecondary(this.usePaper(), this.galleryThemeId, this.isDarkMode))
+                    .textAlign(TextAlign.Center)
+                }
               }
+              .width(this.sheetMode ? '100%' : '88%')
+              .padding(this.sheetMode ? { left: 20, right: 20 } : { left: 22, right: 22, top: 24, bottom: 24 })
+              .backgroundColor(this.sheetMode ? Color.Transparent : (this.isDarkMode ? 'rgba(24, 28, 38, 0.78)' : 'rgba(255, 255, 255, 0.82)'))
+              .border({
+                width: this.sheetMode ? 0 : 0.9,
+                color: themeCardRim(this.galleryThemeId, this.isDarkMode, true),
+              })
+              .borderRadius(22)
+              .shadow(this.sheetMode ? { radius: 0, color: Color.Transparent } : {
+                radius: 16,
+                color: themeCardShadow(this.isDarkMode, this.paperTheme, this.galleryThemeId),
+                offsetY: 4,
+              })
             }
             .width('100%')
             .layoutWeight(1)
             .justifyContent(FlexAlign.Center)
-            .padding({ bottom: this.sheetMode ? 24 : 76 })
+            .padding({ bottom: this.sheetMode ? 24 : 96 })
           } else {
             List({ space: 8, scroller: this.listScroller }) {
               LazyForEach(this.commentSource, (c: CommentItem) => {
@@ -696,7 +746,7 @@ export struct CommentPanelContent {
                         .color($r('app.color.accent'))
                       Text('正在柔和加载更多评论…')
                         .fontSize(12)
-                        .fontColor(themeTextSecondary(this.usePaper()))
+                        .fontColor(this.sheetMode ? themeTextSecondary(this.usePaper()) : themeOnShaderSubInk(this.galleryThemeId, this.isDarkMode))
                     }
                     .padding({ top: 10, bottom: 10 })
                   } else if (this.hasMore) {
@@ -704,8 +754,8 @@ export struct CommentPanelContent {
                       .height(34)
                       .fontSize(12)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.accent'))
-                      .backgroundColor($r('app.color.accent_soft'))
+                      .fontColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
+                      .backgroundColor(themeAccentSoftBg(this.galleryThemeId, this.isDarkMode))
                       .borderRadius(17)
                       .padding({ left: 18, right: 18 })
                       .onClick(() => {
@@ -714,7 +764,7 @@ export struct CommentPanelContent {
                   } else {
                     Text(`已展示全部 ${this.comments.length} 条热评`)
                       .fontSize(11)
-                      .fontColor(themeTextTertiary(this.usePaper()))
+                      .fontColor(this.sheetMode ? themeTextTertiary(this.usePaper()) : themeOnShaderSubInk(this.galleryThemeId, this.isDarkMode))
                       .padding({ top: 8, bottom: 8 })
                   }
                 }
@@ -727,7 +777,12 @@ export struct CommentPanelContent {
             .layoutWeight(1)
             .cachedCount(6)
             .scrollBar(BarState.Off)
-            .edgeEffect(EdgeEffect.Spring)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+            .onScrollStart(() => {
+              try {
+                this.getUIContext().getFocusController().clearFocus();
+              } catch (_e) {}
+            })
             .onReachEnd(() => {
               if (this.hasMore && !this.loading && !this.loadingMore && !this.rateLimited) {
                 this.onLoadMoreComments();
@@ -745,14 +800,14 @@ export struct CommentPanelContent {
           Row() {
             Text(`共 ${this.images.length} 张 · 已选 ${this.selectedKeys.length} 张`)
               .fontSize(12)
-              .fontColor(themeTextSecondary(this.usePaper()))
+              .fontColor(this.sheetMode ? themeTextSecondary(this.usePaper()) : themeOnShaderSubInk(this.galleryThemeId, this.isDarkMode))
               .layoutWeight(1)
 
             Button(this.selectedKeys.length === this.images.length && this.images.length > 0 ? '清空选择' : '全选')
               .height(28)
               .fontSize(11)
-              .fontColor($r('app.color.accent'))
-              .backgroundColor($r('app.color.accent_soft'))
+              .fontColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
+              .backgroundColor(themeAccentSoftBg(this.galleryThemeId, this.isDarkMode))
               .borderRadius(14)
               .padding({ left: 12, right: 12 })
               .enabled(this.images.length > 0)
@@ -763,25 +818,36 @@ export struct CommentPanelContent {
           .width('100%')
 
           if (this.images.length === 0) {
-            Column({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.picture'))
-                .fontSize(24)
-                .fontColor([themeTextTertiary(this.usePaper())])
-              Text('已加载的评论里暂无配图')
-                .fontSize(13)
-                .fontColor(themeTextTertiary(this.usePaper()))
-              if (this.hasMore) {
-                Button('加载更多评论以发现配图')
-                  .height(32)
-                  .fontSize(12)
-                  .fontColor($r('app.color.accent'))
-                  .backgroundColor($r('app.color.accent_soft'))
-                  .borderRadius(16)
-                  .margin({ top: 6 })
-                  .onClick(() => {
-                    this.onLoadMoreComments();
-                  })
+            Column() {
+              Column({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.picture'))
+                  .fontSize(24)
+                  .fontColor([themeAccentColor(this.galleryThemeId, this.isDarkMode)])
+                Text('已加载的评论里暂无配图')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(themeTextPrimary(this.usePaper(), this.galleryThemeId, this.isDarkMode))
+                if (this.hasMore) {
+                  Button('加载更多评论以发现配图')
+                    .height(32)
+                    .fontSize(12)
+                    .fontColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
+                    .backgroundColor(themeAccentSoftBg(this.galleryThemeId, this.isDarkMode))
+                    .borderRadius(16)
+                    .margin({ top: 6 })
+                    .onClick(() => {
+                      this.onLoadMoreComments();
+                    })
+                }
               }
+              .width(this.sheetMode ? '100%' : '82%')
+              .padding(this.sheetMode ? 12 : { left: 20, right: 20, top: 22, bottom: 22 })
+              .backgroundColor(this.sheetMode ? Color.Transparent : (this.isDarkMode ? 'rgba(24, 28, 38, 0.78)' : 'rgba(255, 255, 255, 0.82)'))
+              .border({
+                width: this.sheetMode ? 0 : 0.9,
+                color: themeCardRim(this.galleryThemeId, this.isDarkMode, true),
+              })
+              .borderRadius(20)
             }
             .width('100%')
             .layoutWeight(1)
@@ -803,15 +869,19 @@ export struct CommentPanelContent {
                         this.previewImage = img;
                       })
 
-                    Checkbox({ name: `${this.sheetMode ? 's' : 't'}_${img.key}`, group: 'comment_imgs' })
-                      .select(this.isKeySelected(img.key))
-                      .selectedColor($r('app.color.accent'))
-                      .width(18)
-                      .height(18)
-                      .margin(6)
-                      .onChange(() => {
-                        this.toggleKey(img.key);
+                    Column() {
+                      GlassCheckbox({
+                        checked: this.isKeySelected(img.key),
+                        boxSize: 19,
+                        activeColor: themeAccentColor(this.galleryThemeId, this.isDarkMode),
+                        idleBorderColor: '#CCFFFFFF',
+                        idleFillColor: '#66111827',
+                        onToggle: () => {
+                          this.toggleKey(img.key);
+                        },
                       })
+                    }
+                    .margin(5)
 
                     if (img.isLive) {
                       Row() {
@@ -855,7 +925,7 @@ export struct CommentPanelContent {
                   }
                   .border({
                     width: this.isKeySelected(img.key) ? 2 : 0,
-                    color: $r('app.color.accent'),
+                    color: themeAccentColor(this.galleryThemeId, this.isDarkMode),
                   })
                   .borderRadius(12)
                 }
@@ -868,29 +938,29 @@ export struct CommentPanelContent {
             .width('100%')
             .layoutWeight(1)
             .scrollBar(BarState.Off)
-            .edgeEffect(EdgeEffect.Spring)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
 
             // Bottom Share + Save Action Row
             Row({ space: 10 }) {
               Button({ type: ButtonType.Capsule }) {
                 Row({ space: 5 }) {
                   if (this.busySharing) {
-                    LoadingProgress().width(14).height(14).color($r('app.color.accent'))
+                    LoadingProgress().width(14).height(14).color(themeAccentColor(this.galleryThemeId, this.isDarkMode))
                   } else {
                     SymbolGlyph($r('sys.symbol.share'))
                       .fontSize(14)
-                      .fontColor([$r('app.color.accent')])
+                      .fontColor([themeAccentColor(this.galleryThemeId, this.isDarkMode)])
                   }
                   Text(this.busySharing ? '准备中' : '直接分享')
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.accent'))
+                    .fontColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
                 }
                 .padding({ left: 12, right: 12 })
               }
               .height(38)
               .layoutWeight(1)
-              .backgroundColor($r('app.color.accent_soft'))
+              .backgroundColor(themeAccentSoftBg(this.galleryThemeId, this.isDarkMode))
               .enabled(this.selectedKeys.length > 0 && !this.busySharing)
               .onClick(() => {
                 const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -924,7 +994,7 @@ export struct CommentPanelContent {
                     buttonType: ButtonType.Capsule,
                   })
                     .height(38)
-                    .backgroundColor($r('app.color.accent'))
+                    .backgroundColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
                     .fontColor(Color.White)
                     .iconColor(Color.White)
                     .enabled(this.selectedKeys.length > 0 && !this.busySavingImages)

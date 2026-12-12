@@ -977,7 +977,12 @@ export class StorageService {
       if (typeof loaded.autoParseOnPaste === 'boolean') {
         prefs.autoParseOnPaste = loaded.autoParseOnPaste;
       }
-      if (loaded.viewerTheme === 'auto' || loaded.viewerTheme === 'dark' || loaded.viewerTheme === 'light') {
+      if (
+        loaded.viewerTheme === 'auto' ||
+        loaded.viewerTheme === 'shader' ||
+        loaded.viewerTheme === 'dark' ||
+        loaded.viewerTheme === 'light'
+      ) {
         prefs.viewerTheme = loaded.viewerTheme;
       }
       if (typeof loaded.liveAutoLoop === 'boolean') {
@@ -1011,6 +1016,12 @@ export class StorageService {
       if (typeof loaded.galleryCompactGrid === 'boolean') {
         prefs.galleryCompactGrid = loaded.galleryCompactGrid;
       }
+      if (loaded.galleryViewMode === 'album' || loaded.galleryViewMode === 'compact' || loaded.galleryViewMode === 'card') {
+        prefs.galleryViewMode = loaded.galleryViewMode;
+        prefs.galleryCompactGrid = loaded.galleryViewMode === 'compact';
+      } else {
+        prefs.galleryViewMode = prefs.galleryCompactGrid ? 'compact' : 'album';
+      }
       if (Array.isArray(loaded.favoriteTagColors)) {
         const cleanedColors: string[] = [];
         for (let i = 0; i < loaded.favoriteTagColors.length; i++) {
@@ -1023,6 +1034,12 @@ export class StorageService {
       }
       if (typeof loaded.hapticFeedback === 'boolean') {
         prefs.hapticFeedback = loaded.hapticFeedback;
+      }
+      if (typeof loaded.translucentCards === 'boolean') {
+        prefs.translucentCards = loaded.translucentCards;
+      }
+      if (typeof loaded.hidePasteCapsule === 'boolean') {
+        prefs.hidePasteCapsule = loaded.hidePasteCapsule;
       }
     } catch {
       // use defaults

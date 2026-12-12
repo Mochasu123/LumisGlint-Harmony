@@ -9,7 +9,7 @@ export type LinkType =
 
 export type WorkFilterType = 'all' | 'video' | 'gallery' | 'live_photo' | 'unsaved' | 'favorited';
 
-export type WorkSortMode = 'parsed' | 'likes' | 'publish';
+export type WorkSortMode = 'parsed' | 'parsed_asc' | 'publish' | 'publish_asc' | 'likes' | 'random';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -234,9 +234,10 @@ export class AccountStatus {
   errorMsg: string = '';
 }
 
-export type ViewerTheme = 'auto' | 'dark' | 'light';
+export type ViewerTheme = 'auto' | 'shader' | 'dark' | 'light';
 export type GalleryAmbientTheme = 'sky' | 'paper' | 'celadon' | 'blossom' | 'sage' | 'slate';
 export type MotionSpringStyle = 'bouncy' | 'linear';
+export type GalleryViewMode = 'album' | 'compact' | 'card';
 
 export class AppPreferences {
   downloadGalleryMusic: boolean = true;
@@ -260,12 +261,18 @@ export class AppPreferences {
   galleryTheme: GalleryAmbientTheme = 'sky';
   /** Animation physics feel: 'bouncy' (underdamped spring) or 'linear' (critically-damped linear spring). */
   motionStyle: MotionSpringStyle = 'bouncy';
-  /** Compact 3-column pure-photo gallery view vs 2-column editorial album cards. */
+  /** Compact 3-column pure-photo gallery view vs 2-column editorial album cards (legacy sync). */
   galleryCompactGrid: boolean = false;
+  /** Gallery display mode: 'album' (2-col), 'compact' (3-col), or 'card' (1-card holographic showcase). */
+  galleryViewMode: GalleryViewMode = 'album';
   /** User-favorited custom hex colors synced with HdsColorPicker. */
   favoriteTagColors: string[] = [];
   /** Subtle tactile haptics on key interactions. */
   hapticFeedback: boolean = true;
+  /** Toggle translucent crystal-glass cards over the baked GPU ambient layer. */
+  translucentCards: boolean = false;
+  /** Hide the floating bottom-right Paste-Parse capsule on the Gallery home screen. */
+  hidePasteCapsule: boolean = false;
 }
 
 export interface GallerySaveSummary {

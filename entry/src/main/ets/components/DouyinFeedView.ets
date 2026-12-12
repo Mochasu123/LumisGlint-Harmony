@@ -15,6 +15,7 @@ import {
 } from '../model/DouyinModels';
 import { MediaDownloadService } from '../service/MediaDownloadService';
 import { ArrayDataSource } from '../utils/ArrayDataSource';
+import { HapticHelper } from '../utils/HapticHelper';
 import { formatCompactCount } from '../utils/JsonHelper';
 import {
   cleanImageUrl,
@@ -421,10 +422,14 @@ export struct DouyinFeedView {
       }
       list.push(w);
     }
-    if (this.sortMode === 'likes') {
+    if (this.sortMode === 'parsed_asc') {
+      list.reverse();
+    } else if (this.sortMode === 'likes') {
       list.sort((a: AwemeWork, b: AwemeWork) => b.likeCount - a.likeCount);
     } else if (this.sortMode === 'publish') {
       list.sort((a: AwemeWork, b: AwemeWork) => b.createTime - a.createTime);
+    } else if (this.sortMode === 'publish_asc') {
+      list.sort((a: AwemeWork, b: AwemeWork) => a.createTime - b.createTime);
     }
 
     if (resetIndex) {
@@ -590,6 +595,7 @@ export struct DouyinFeedView {
   // ---------------------------------------------------------------- Double-Tap Favorite Burst
 
   private triggerDoubleTapFavorite(work: AwemeWork, localX: number, localY: number): void {
+    HapticHelper.medium();
     this.onSetFavorite(work, true);
     this.heartBurstX = Math.max(44, Math.min(this.stageW - 44, localX));
     this.heartBurstY = Math.max(80, Math.min(this.stageH - 120, localY));
@@ -632,6 +638,7 @@ export struct DouyinFeedView {
   // ---------------------------------------------------------------- Douyin Bottom Comment Drawer
 
   private openCommentDrawerFor(work: AwemeWork): void {
+    HapticHelper.light();
     if (this.cleanMode) {
       this.setCleanMode(false);
     }
@@ -647,6 +654,7 @@ export struct DouyinFeedView {
     if (!this.commentDrawerOpen) {
       return;
     }
+    HapticHelper.light();
     this.onCommentDrawerStateChange(false);
     this.getUIContext().animateTo({ curve: SPRING_SHEET_EXIT }, () => {
       this.commentDrawerOpen = false;
@@ -668,6 +676,11 @@ export struct DouyinFeedView {
   private setFastForward(active: boolean): void {
     if (this.fastForward2x === active) {
       return;
+    }
+    if (active) {
+      HapticHelper.medium();
+    } else {
+      HapticHelper.tick();
     }
     this.fastForward2x = active;
     if (this.videoPlayer && this.videoPlaying) {
@@ -1510,7 +1523,7 @@ export struct DouyinFeedView {
                 .fontColor(Color.White)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .shadow({ radius: 4, color: 'rgba(0,0,0,0.5)' })
+                .textShadow({ radius: 5, color: 'rgba(0,0,0,0.65)', offsetX: 0, offsetY: 1 })
 
               if (this.workTagColors(w).length > 0) {
                 Row({ space: 3 }) {
@@ -1535,7 +1548,7 @@ export struct DouyinFeedView {
                 .fontColor('rgba(255,255,255,0.92)')
                 .maxLines(this.captionExpanded && idx === this.currentIndex ? 6 : 2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .shadow({ radius: 3, color: 'rgba(0,0,0,0.45)' })
+                .textShadow({ radius: 4, color: 'rgba(0,0,0,0.60)', offsetX: 0, offsetY: 1 })
                 .onClick(() => {
                   if (idx === this.currentIndex) {
                     this.getUIContext().animateTo({ curve: SPRING_POP_IN }, () => {
@@ -1688,7 +1701,7 @@ export struct DouyinFeedView {
               Text(w.favorited ? '已收藏' : (w.likeCount > 0 ? formatCompactCount(w.likeCount) : '收藏'))
                 .fontSize(10.5)
                 .fontColor(w.favorited ? '#FDA4AF' : Color.White)
-                .shadow({ radius: 4, color: 'rgba(0,0,0,0.5)' })
+                .textShadow({ radius: 5, color: 'rgba(0,0,0,0.70)', offsetX: 0, offsetY: 1 })
             }
 
             // Comments (opens Douyin-style bottom half-screen drawer right here!)
@@ -1708,7 +1721,7 @@ export struct DouyinFeedView {
               Text(w.commentCount > 0 ? formatCompactCount(w.commentCount) : '评论')
                 .fontSize(10.5)
                 .fontColor(Color.White)
-                .shadow({ radius: 4, color: 'rgba(0,0,0,0.5)' })
+                .textShadow({ radius: 5, color: 'rgba(0,0,0,0.70)', offsetX: 0, offsetY: 1 })
             }
 
             // Tag Pill (color-coded organization)
@@ -1735,8 +1748,8 @@ export struct DouyinFeedView {
               })
               Text('标签')
                 .fontSize(10.5)
-                .fontColor('rgba(255,255,255,0.9)')
-                .shadow({ radius: 4, color: 'rgba(0,0,0,0.5)' })
+                .fontColor('rgba(255,255,255,0.92)')
+                .textShadow({ radius: 5, color: 'rgba(0,0,0,0.70)', offsetX: 0, offsetY: 1 })
             }
 
             // Direct System Share (Video -> Video, Live -> Live, Photo -> Photo, zero waste)
@@ -1763,7 +1776,7 @@ export struct DouyinFeedView {
               Text('分享')
                 .fontSize(10.5)
                 .fontColor('rgba(255,255,255,0.92)')
-                .shadow({ radius: 4, color: 'rgba(0,0,0,0.5)' })
+                .textShadow({ radius: 5, color: 'rgba(0,0,0,0.70)', offsetX: 0, offsetY: 1 })
             }
 
             // Save to System Album
@@ -2074,7 +2087,6 @@ export struct DouyinFeedView {
         SymbolGlyph($r('sys.symbol.heart_fill'))
           .fontSize(84)
           .fontColor(['#FB7185'])
-          .shadow({ radius: 18, color: 'rgba(251,113,133,0.65)' })
           .scale({ x: this.heartBurstScale, y: this.heartBurstScale })
           .opacity(this.heartBurstOpacity)
           .rotate({ z: 1, angle: this.heartBurstAngle })
@@ -2111,7 +2123,6 @@ export struct DouyinFeedView {
             SymbolGlyph($r('sys.symbol.chevron_left'))
               .fontSize(19)
               .fontColor([Color.White])
-              .shadow({ radius: 6, color: 'rgba(0,0,0,0.55)' })
           }
           .width(34)
           .height(34)
@@ -2134,7 +2145,7 @@ export struct DouyinFeedView {
                         ? Color.White
                         : 'rgba(255,255,255,0.60)'
                     )
-                    .shadow({ radius: 6, color: 'rgba(0,0,0,0.55)' })
+                    .textShadow({ radius: 5, color: 'rgba(0,0,0,0.65)', offsetX: 0, offsetY: 1 })
                     .maxLines(1)
 
                   Column()
@@ -2167,7 +2178,7 @@ export struct DouyinFeedView {
                       .fontSize(this.activeTagFilterId === tag.id ? 15.5 : 14.5)
                       .fontWeight(this.activeTagFilterId === tag.id ? FontWeight.Bold : FontWeight.Medium)
                       .fontColor(this.activeTagFilterId === tag.id ? Color.White : 'rgba(255,255,255,0.66)')
-                      .shadow({ radius: 6, color: 'rgba(0,0,0,0.55)' })
+                      .textShadow({ radius: 5, color: 'rgba(0,0,0,0.65)', offsetX: 0, offsetY: 1 })
                       .maxLines(1)
                   }
 
@@ -2207,15 +2218,14 @@ export struct DouyinFeedView {
               Text(`${this.currentIndex + 1}/${this.feedCount}`)
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor('rgba(255,255,255,0.72)')
-                .shadow({ radius: 5, color: 'rgba(0,0,0,0.55)' })
+                .fontColor('rgba(255,255,255,0.78)')
+                .textShadow({ radius: 5, color: 'rgba(0,0,0,0.65)', offsetX: 0, offsetY: 1 })
                 .maxLines(1)
 
               Button({ type: ButtonType.Circle }) {
                 SymbolGlyph($r('sys.symbol.eye_slash'))
                   .fontSize(17)
-                  .fontColor(['rgba(255,255,255,0.86)'])
-                  .shadow({ radius: 5, color: 'rgba(0,0,0,0.55)' })
+                  .fontColor(['rgba(255,255,255,0.88)'])
               }
               .width(32)
               .height(32)

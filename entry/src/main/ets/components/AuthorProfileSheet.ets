@@ -1,14 +1,20 @@
 import { AuthorProfile, AwemeWork } from '../model/DouyinModels';
+import { HapticHelper } from '../utils/HapticHelper';
 import { formatCompactCount } from '../utils/JsonHelper';
-import { PaperAmbientBackdrop, SpringTouchCard } from './SpringPaperEffects';
+import { SpringTouchCard } from './SpringPaperEffects';
 import {
-  themeBaseBg,
-  themeBorderColor,
-  themeCardBg,
+  getVisualSurface,
+  themeAccentColor,
+  themeAccentSoftBg,
+  themeCardRim,
   themeCardShadow,
+  themeCardSurface,
   themeInputBg,
+  themeOnShaderInk,
+  themeOnShaderSubInk,
   themeTextPrimary,
   themeTextSecondary,
+  themeTextTertiary,
 } from '../utils/ThemeAndSpring';
 
 @Component
@@ -18,6 +24,7 @@ export struct AuthorProfileSheet {
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
   @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
+  @StorageProp('translucentCards') translucentCards: boolean = false;
 
   @Prop profile: AuthorProfile | null = null;
   @Prop fallbackName: string = '';
@@ -45,30 +52,27 @@ export struct AuthorProfileSheet {
 
   build() {
     Stack() {
-      if (this.paperTheme) {
-        PaperAmbientBackdrop()
-      }
-
       Column({ space: 12 }) {
-      // Top Navigation Row
+      // Top Navigation Row floating directly over root full-screen 60fps OpenGL ES 3.0 Living Shader
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
-            .fontColor([themeTextPrimary(this.paperTheme)])
+            .fontColor([getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk])
         }
         .width(34)
         .height(34)
-        .backgroundColor(themeCardBg(this.paperTheme))
-        .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
+        .backgroundColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBg)
+        .border({ width: 0.8, color: getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBorder })
         .onClick(() => {
+          HapticHelper.light();
           this.onClose();
         })
 
         Text(this.profile?.nickname || this.fallbackName || '作者主页')
           .fontSize(18)
           .fontWeight(FontWeight.Bold)
-          .fontColor(themeTextPrimary(this.paperTheme))
+          .fontColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -78,11 +82,13 @@ export struct AuthorProfileSheet {
             .height(32)
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.accent'))
-            .backgroundColor($r('app.color.accent_soft'))
+            .fontColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerInk)
+            .backgroundColor(getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBg)
+            .border({ width: 0.8, color: getVisualSurface(this.galleryThemeId, this.isDarkMode).headerPillBorder })
             .borderRadius(16)
             .padding({ left: 12, right: 12 })
             .onClick(() => {
+              HapticHelper.light();
               this.onAddWorksToWorkspace(this.works);
             })
         }
@@ -98,18 +104,18 @@ export struct AuthorProfileSheet {
               .height(56)
               .borderRadius(28)
               .objectFit(ImageFit.Cover)
-              .backgroundColor($r('app.color.input_bg'))
+              .backgroundColor(themeInputBg(this.paperTheme, this.galleryThemeId, this.isDarkMode, this.translucentCards))
           } else {
             SymbolGlyph($r('sys.symbol.person_crop_circle_fill_1'))
               .fontSize(54)
-              .fontColor([$r('app.color.text_tertiary')])
+              .fontColor([themeTextTertiary(this.paperTheme, this.galleryThemeId, this.isDarkMode)])
           }
 
           Column({ space: 4 }) {
             Text(this.profile?.nickname || this.fallbackName || '未知作者')
               .fontSize(17)
               .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.text_primary'))
+              .fontColor(themeTextPrimary(this.paperTheme, this.galleryThemeId, this.isDarkMode))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
 
@@ -169,16 +175,16 @@ export struct AuthorProfileSheet {
       }
       .width('100%')
       .padding(14)
-      .backgroundColor(themeCardBg(this.paperTheme))
-      .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
-      .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
+      .backgroundColor(themeCardSurface(this.galleryThemeId, this.isDarkMode, this.translucentCards))
+      .border({ width: 0.85, color: themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards) })
+      .shadow({ radius: 10, color: themeCardShadow(this.isDarkMode, this.paperTheme, this.galleryThemeId), offsetY: 2 })
       .borderRadius(20)
 
       // Author Works Grid
       if (this.loading && this.works.length === 0) {
         Column({ space: 10 }) {
-          LoadingProgress().width(28).height(28).color($r('app.color.accent'))
-          Text('加载中…').fontSize(13).fontColor($r('app.color.text_secondary'))
+          LoadingProgress().width(28).height(28).color(themeOnShaderInk(this.galleryThemeId, this.isDarkMode))
+          Text('加载中…').fontSize(13).fontColor(themeOnShaderSubInk(this.galleryThemeId, this.isDarkMode))
         }
         .width('100%')
         .layoutWeight(1)
@@ -187,7 +193,7 @@ export struct AuthorProfileSheet {
         Column({ space: 12 }) {
           Text(this.errorMsg || '暂无公开作品')
             .fontSize(13)
-            .fontColor($r('app.color.text_secondary'))
+            .fontColor(themeOnShaderSubInk(this.galleryThemeId, this.isDarkMode))
             .textAlign(TextAlign.Center)
             .padding({ left: 24, right: 24 })
           if (this.errorMsg.length > 0) {
@@ -195,7 +201,7 @@ export struct AuthorProfileSheet {
               .height(34)
               .fontSize(13)
               .fontColor(Color.White)
-              .backgroundColor($r('app.color.accent'))
+              .backgroundColor(themeAccentColor(this.galleryThemeId, this.isDarkMode))
               .borderRadius(17)
               .padding({ left: 18, right: 18 })
               .onClick(() => {
@@ -280,9 +286,9 @@ export struct AuthorProfileSheet {
                   .alignItems(HorizontalAlign.Start)
                 }
                 .width('100%')
-                .backgroundColor(themeCardBg(this.paperTheme))
-                .border({ width: this.paperTheme ? 0.75 : 0, color: themeBorderColor(this.paperTheme) })
-                .shadow({ radius: 8, color: themeCardShadow(this.isDarkMode, this.paperTheme), offsetY: 2 })
+                .backgroundColor(themeCardSurface(this.galleryThemeId, this.isDarkMode, this.translucentCards))
+                .border({ width: 0.8, color: themeCardRim(this.galleryThemeId, this.isDarkMode, this.translucentCards) })
+                .shadow({ radius: 8, color: themeCardShadow(this.isDarkMode, this.paperTheme, this.galleryThemeId), offsetY: 2 })
                 .borderRadius(16)
                 .clip(true)
               }
@@ -324,6 +330,7 @@ export struct AuthorProfileSheet {
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       }
       }
       .width('100%')
@@ -332,6 +339,6 @@ export struct AuthorProfileSheet {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(themeBaseBg(this.paperTheme))
+    .backgroundColor(Color.Transparent)
   }
 }

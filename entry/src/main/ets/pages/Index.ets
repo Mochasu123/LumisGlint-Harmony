@@ -13,6 +13,7 @@ import {
   CommentsLoadResult,
   DownloadHistoryRecord,
   GalleryTag,
+  GalleryViewMode,
   MediaAssetItem,
   StorageSummary,
   ThemeMode,
@@ -34,19 +35,24 @@ import { CommentImageLightbox, CommentsView } from '../components/CommentsView';
 import { SettingsView } from '../components/SettingsView';
 import { MediaViewerSheet } from '../components/MediaViewerSheet';
 import { AuthorProfileSheet } from '../components/AuthorProfileSheet';
-import { PaperAmbientBackdrop } from '../components/SpringPaperEffects';
+import { LivingShaderBackdrop } from '../components/LivingShaderBackdrop';
 import { TagManagerSheet } from '../components/TagManagerSheet';
 import { StorageManageSheet } from '../components/StorageManageSheet';
 import {
-  glassFloatingCapsule,
+  GlassConfirmModal,
+  GlassConfirmRequest,
+  GlassToastBus,
+  GlassToasterOverlay,
+} from '../components/GlassMotionKit';
+import { HapticHelper } from '../utils/HapticHelper';
+import {
+  getVisualSurface,
   glassSheetSurface,
-  glassToastSurface,
   springModalTransition,
   springSheetSlideUpTransition,
-  springToastTransition,
+  themeAccentColor,
   themeBaseBg,
-  themeDockMask,
-  themeTextPrimary,
+  themeHeaderIsDark,
 } from '../utils/ThemeAndSpring';
 
 const COOKIE_REVERIFY_INTERVAL_MS = 15 * 24 * 60 * 60 * 1000;
@@ -56,7 +62,6 @@ const PARSE_CONCURRENCY = 3;
 
 const TAB_GALLERY = 0;
 const TAB_COMMENTS = 1;
-const TAB_SETTINGS = 2;
 
 class ParseOneResult {
   works: AwemeWork[] = [];
@@ -83,11 +88,14 @@ struct Index {
   @StorageProp('paperThemeActive') paperTheme: boolean = false;
   @StorageProp('galleryThemeId') galleryThemeId: string = 'sky';
   @StorageProp('motionStyle') motionStyle: string = 'bouncy';
+  @StorageProp('translucentCards') translucentCards: boolean = false;
   @StorageProp('pendingSharedTick') @Watch('onPendingShareChanged') pendingSharedTick: number = 0;
   @State tabMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.ADAPTIVE;
   @State tabMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
 
   @State currentTabIndex: number = TAB_GALLERY;
+  @State settingsVisible: boolean = false;
+  @State talentShuffleNonce: number = 0;
   @State roamVisible: boolean = false;
   @State roamCommentDrawerOpen: boolean = false;
   @State roamCloseDrawerTick: number = 0;
@@ -149,6 +157,9 @@ struct Index {
 
   @State toastText: string = '';
   @State toastKind: ToastKind = 'info';
+  @State toastSeq: number = 0;
+  @State toastActionLabel: string = '';
+  @State confirmRequest: GlassConfirmRequest | null = null;
   @State captchaOverlayVisible: boolean = false;
   @State commentPreviewImage: CommentImageItem | null = null;
   @State splashVisible: boolean = true;
@@ -159,7 +170,7 @@ struct Index {
   @State pageForeground: boolean = true;
 
   private cacheDir: string = '';
-  private toastTimerId: number = -1;
+  private toastActionCb: (() => void) | null = null;
   private splashIconVp: number = 88;
   private bgCacheQueue: AwemeWork[] = [];
   private bgCacheQueuedIds: Set<string> = new Set();
@@ -194,7 +205,6 @@ struct Index {
 
     this.tabsController.bindScroller(TAB_GALLERY, this.parseGridScroller);
     this.tabsController.bindScroller(TAB_COMMENTS, this.commentsListScroller);
-    this.tabsController.bindScroller(TAB_SETTINGS, this.settingsScroller);
 
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.cacheDir = ctx.cacheDir;
@@ -205,8 +215,16 @@ struct Index {
     this.works = this.storage.loadWorkspaceWorks();
     this.tags = this.storage.loadTags();
     this.preferences = this.storage.loadPreferences();
+    HapticHelper.enabled = this.preferences.hapticFeedback;
     this.syncPaperThemeStorage();
     this.applyThemeMode(this.preferences.themeMode);
+    GlassToastBus.bind((kind: ToastKind, msg: string, actionLabel: string, onAction: (() => void) | null) => {
+      this.toastKind = kind;
+      this.toastText = msg;
+      this.toastActionLabel = actionLabel;
+      this.toastActionCb = onAction;
+      this.toastSeq += 1;
+    });
     this.savedCookiePreview = this.storage.loadSavedCookies();
     this.bridge.setCaptchaListener((visible: boolean) => {
       this.captchaOverlayVisible = visible;
@@ -259,7 +277,7 @@ struct Index {
         this.bridgeMounted = true;
         setTimeout(() => {
           try {
-            this.tabsController.preloadItems([TAB_COMMENTS, TAB_SETTINGS]);
+            this.tabsController.preloadItems([TAB_COMMENTS]);
           } catch (_e) {
             // ignore
           }
@@ -273,7 +291,6 @@ struct Index {
   aboutToDisappear(): void {
     this.tabsController.unbindScroller(this.parseGridScroller);
     this.tabsController.unbindScroller(this.commentsListScroller);
-    this.tabsController.unbindScroller(this.settingsScroller);
   }
 
   onPageShow(): void {
@@ -326,6 +343,7 @@ struct Index {
       }
       this.viewerWork = null;
       this.authorSheetVisible = false;
+      this.settingsVisible = false;
       this.switchToTab(TAB_GALLERY);
       void this.handleParseLinks(pendingTexts.join('\n'), false);
     }
@@ -337,7 +355,12 @@ struct Index {
       AppStorage.setOrCreate('pendingShareOpenTab', -1);
       this.viewerWork = null;
       this.authorSheetVisible = false;
-      this.switchToTab(Math.min(TAB_SETTINGS, openTab));
+      if (openTab >= 2) {
+        this.openSettingsOverlay();
+      } else {
+        this.settingsVisible = false;
+        this.switchToTab(Math.min(TAB_COMMENTS, openTab));
+      }
     }
 
     const shareErr = AppStorage.get<string>('pendingShareErrorMsg') || '';
@@ -356,6 +379,7 @@ struct Index {
     }
     this.viewerWork = null;
     this.authorSheetVisible = false;
+    this.settingsVisible = false;
     this.switchToTab(TAB_GALLERY);
     void this.handleParseLinks(shared, false);
   }
@@ -363,11 +387,23 @@ struct Index {
   private switchToTab(idx: number): void {
     this.roamVisible = false;
     this.roamCommentDrawerOpen = false;
-    this.tabsController.changeIndex(idx);
-    this.currentTabIndex = idx;
-    if (idx === TAB_SETTINGS) {
-      this.refreshStorageSummary();
-    }
+    this.settingsVisible = false;
+    const clamped = Math.max(TAB_GALLERY, Math.min(TAB_COMMENTS, idx));
+    this.tabsController.changeIndex(clamped);
+    this.currentTabIndex = clamped;
+    this.syncOverlaySystemBar();
+  }
+
+  private openSettingsOverlay(): void {
+    this.roamVisible = false;
+    this.roamCommentDrawerOpen = false;
+    this.refreshStorageSummary();
+    this.settingsVisible = true;
+    this.syncOverlaySystemBar();
+  }
+
+  private closeSettingsOverlay(): void {
+    this.settingsVisible = false;
     this.syncOverlaySystemBar();
   }
 
@@ -388,6 +424,10 @@ struct Index {
   onBackPress(): boolean {
     if (this.captchaOverlayVisible) {
       this.bridge.cancelActiveCaptcha();
+      return true;
+    }
+    if (this.confirmRequest !== null) {
+      this.confirmRequest = null;
       return true;
     }
     if (this.commentPreviewImage !== null) {
@@ -412,6 +452,10 @@ struct Index {
       this.storageSheetOpen = false;
       return true;
     }
+    if (this.settingsVisible) {
+      this.closeSettingsOverlay();
+      return true;
+    }
     if (this.roamVisible) {
       if (this.roamCommentDrawerOpen) {
         this.roamCloseDrawerTick += 1;
@@ -431,19 +475,41 @@ struct Index {
     return this.roamVisible && !this.authorSheetVisible;
   }
 
+  private isTalentCardStage(): boolean {
+    return this.currentTabIndex === TAB_GALLERY &&
+      this.preferences.galleryViewMode === 'card' &&
+      !this.settingsVisible &&
+      !this.authorSheetVisible &&
+      !this.roamVisible &&
+      this.viewerWork === null;
+  }
+
+  private viewerUsesLiveShader(): boolean {
+    return this.viewerWork !== null && this.preferences.viewerTheme === 'shader';
+  }
+
   private syncOverlaySystemBar(): void {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       window.getLastWindow(ctx).then((win: window.Window) => {
-        const useWhiteIcons = this.isDarkMode || this.isDarkTabStage();
-        const barContentColor = useWhiteIcons
-          ? '#FFFFFF'
-          : (this.paperTheme ? '#24201C' : '#111827');
+        const activeTheme = this.preferences.galleryTheme || this.galleryThemeId;
+        let useWhiteStatus = this.isDarkMode || this.isDarkTabStage();
+        if (!useWhiteStatus && this.viewerWork !== null) {
+          if (this.preferences.viewerTheme === 'shader') {
+            useWhiteStatus = themeHeaderIsDark(activeTheme, this.isDarkMode);
+          } else {
+            useWhiteStatus = this.preferences.viewerTheme === 'dark';
+          }
+        } else if (!useWhiteStatus && this.viewerWork === null) {
+          useWhiteStatus = themeHeaderIsDark(activeTheme, this.isDarkMode);
+        }
+        const statusColor = useWhiteStatus ? '#FFFFFF' : '#1A130D';
+        const navColor = useWhiteStatus ? '#FFFFFF' : '#111827';
         void win.setWindowSystemBarProperties({
           statusBarColor: '#00000000',
-          statusBarContentColor: barContentColor,
+          statusBarContentColor: statusColor,
           navigationBarColor: '#00000000',
-          navigationBarContentColor: barContentColor,
+          navigationBarContentColor: navColor,
         });
       }).catch(() => {
         // ignore
@@ -463,9 +529,13 @@ struct Index {
     const hasAmbient = gt !== 'sky';
     AppStorage.setOrCreate('galleryThemePref', gt);
     AppStorage.setOrCreate('paperGlowPref', hasAmbient);
-    AppStorage.setOrCreate('paperThemeActive', !this.isDarkMode && hasAmbient);
-    AppStorage.setOrCreate('galleryThemeId', this.isDarkMode ? 'sky' : gt);
+    AppStorage.setOrCreate('paperThemeActive', hasAmbient);
+    // Preserve user's chosen Living-Shader theme across BOTH Light and Dark modes!
+    AppStorage.setOrCreate('galleryThemeId', gt);
     AppStorage.setOrCreate('motionStyle', this.preferences.motionStyle || 'bouncy');
+    AppStorage.setOrCreate('translucentCards', Boolean(this.preferences.translucentCards));
+    HapticHelper.enabled = this.preferences.hapticFeedback;
+    this.syncOverlaySystemBar();
   }
 
   private applyThemeMode(mode: ThemeMode): void {
@@ -482,26 +552,25 @@ struct Index {
       // ignore
     }
     const gt = this.preferences.galleryTheme || (this.preferences.paperGlow ? 'paper' : 'sky');
-    if (mode === 'light') {
-      AppStorage.setOrCreate('paperThemeActive', gt !== 'sky');
-      AppStorage.setOrCreate('galleryThemeId', gt);
-    } else if (mode === 'dark') {
-      AppStorage.setOrCreate('paperThemeActive', false);
-      AppStorage.setOrCreate('galleryThemeId', 'sky');
-    }
+    AppStorage.setOrCreate('paperThemeActive', gt !== 'sky');
+    AppStorage.setOrCreate('galleryThemeId', gt);
     this.syncOverlaySystemBar();
   }
 
   private showToast(kind: ToastKind, msg: string): void {
     this.toastKind = kind;
     this.toastText = msg;
-    if (this.toastTimerId >= 0) {
-      clearTimeout(this.toastTimerId);
-    }
-    this.toastTimerId = setTimeout(() => {
-      this.toastText = '';
-      this.toastTimerId = -1;
-    }, 3400);
+    this.toastActionLabel = '';
+    this.toastActionCb = null;
+    this.toastSeq += 1;
+  }
+
+  private showToastWithAction(kind: ToastKind, msg: string, actionLabel: string, onAction: () => void): void {
+    this.toastKind = kind;
+    this.toastText = msg;
+    this.toastActionLabel = actionLabel;
+    this.toastActionCb = onAction;
+    this.toastSeq += 1;
   }
 
   // ---------------------------------------------------------------- Account / Cookie
@@ -773,21 +842,50 @@ struct Index {
           paths.push(full.localMusicPath);
         }
         filesDeleted += this.downloader.deleteSandboxFiles(full.sandboxDir, paths);
+        this.storage.deleteWorkArtifacts(w.awemeId);
       }
-      this.storage.deleteWorkArtifacts(w.awemeId);
     }
     if (deleteFiles) {
       const keptHist = this.historyRecords.filter((r: DownloadHistoryRecord) => !idSet.has(r.awemeId));
       this.historyRecords = keptHist;
       this.storage.saveHistory(keptHist);
+      this.refreshStorageSummary();
+      this.showToast('success', `已移除 ${ids.length} 项并清理 ${filesDeleted} 个缓存文件`);
+    } else {
+      this.refreshStorageSummary();
+      const undoSnap = removedWorks.slice();
+      this.showToastWithAction(
+        'warning',
+        `已从画廊移除 ${ids.length} 项`,
+        '撤销',
+        () => {
+          this.restoreRemovedWorks(undoSnap);
+        }
+      );
     }
+  }
+
+  private restoreRemovedWorks(snapshot: AwemeWork[]): void {
+    if (snapshot.length === 0) {
+      return;
+    }
+    const existingIds = new Set<string>();
+    for (let i = 0; i < this.works.length; i++) {
+      existingIds.add(this.works[i].awemeId);
+    }
+    const restored: AwemeWork[] = [];
+    for (let i = 0; i < snapshot.length; i++) {
+      if (!existingIds.has(snapshot[i].awemeId)) {
+        restored.push(snapshot[i]);
+      }
+    }
+    if (restored.length === 0) {
+      return;
+    }
+    this.works = restored.concat(this.works);
+    this.storage.saveWorkspaceWorks(this.works);
     this.refreshStorageSummary();
-    this.showToast(
-      'success',
-      deleteFiles
-        ? `已移除 ${ids.length} 项并清理 ${filesDeleted} 个缓存文件`
-        : `已从画廊移除 ${ids.length} 项`
-    );
+    this.showToast('success', `已撤销并恢复 ${restored.length} 项到画廊`);
   }
 
   // ---------------------------------------------------------------- Direct System Share (Zero Storage Waste)
@@ -896,6 +994,7 @@ struct Index {
   private openViewerForWork(w: AwemeWork): void {
     const full = this.storage.hydrateWorkDetail(w);
     this.viewerWork = full;
+    this.syncOverlaySystemBar();
     if (!full.downloaded && this.preferences.autoCacheLocal) {
       setTimeout(() => {
         if (!full.downloaded) {
@@ -1888,16 +1987,17 @@ struct Index {
     normalSym: Resource,
     selectedSym: Resource
   ): BottomTabBarStyle {
+    const activeHex = themeAccentColor(this.galleryThemeId, this.isDarkMode);
     return new BottomTabBarStyle(
       {
         normal: new SymbolGlyphModifier(normalSym)
           .fontColor([$r('sys.color.ohos_id_color_bottom_tab_icon_off')]),
         selected: new SymbolGlyphModifier(selectedSym)
-          .fontColor([$r('sys.color.ohos_id_color_activated')]),
+          .fontColor([activeHex]),
       },
       label
     ).labelStyle({
-      selectedColor: $r('sys.color.ohos_id_color_activated'),
+      selectedColor: activeHex,
       unselectedColor: $r('sys.color.ohos_id_color_bottom_tab_text_off'),
     });
   }
@@ -1940,8 +2040,11 @@ struct Index {
         next.galleryTheme = this.preferences.galleryTheme;
         next.motionStyle = this.preferences.motionStyle;
         next.galleryCompactGrid = this.preferences.galleryCompactGrid;
+        next.galleryViewMode = this.preferences.galleryViewMode;
         next.favoriteTagColors = colors.slice(0, 12);
         next.hapticFeedback = this.preferences.hapticFeedback;
+        next.translucentCards = this.preferences.translucentCards;
+        next.hidePasteCapsule = this.preferences.hidePasteCapsule;
         this.preferences = next;
         this.storage.savePreferences(next);
       },
@@ -2101,21 +2204,60 @@ struct Index {
         .hitTestBehavior(this.captchaOverlayVisible ? HitTestMode.Default : HitTestMode.None)
       }
 
-      // Gallery Ambient Light Backdrop (6 curated native GPU styles)
-      if (this.paperTheme) {
-        PaperAmbientBackdrop()
-          .zIndex(0)
-          .transition(TransitionEffect.OPACITY.animation({ duration: 260, curve: Curve.EaseInOut }))
-      }
+      // Full-Screen 60fps OpenGL ES 3.0 Living Shader Backdrop covering ALL pages (Gallery, Comments, Settings, Author)
+      Stack() {
+        Column()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            angle: 145,
+            colors: [
+              [getVisualSurface(this.galleryThemeId, this.isDarkMode).headerGradStart, 0.0],
+              [getVisualSurface(this.galleryThemeId, this.isDarkMode).headerGradEnd, 1.0],
+            ],
+          })
 
-      // Clean 3-Tab Workspace: 画廊 · 评论 · 设置 (漫游 is a full-screen zIndex(30) overlay layer)
+        LivingShaderBackdrop({
+          themeId: this.galleryThemeId,
+          isDark: this.isDarkMode,
+          variant: 'header',
+          paused: !this.pageForeground ||
+            (this.roamVisible && !this.authorSheetVisible && !this.viewerUsesLiveShader()) ||
+            (this.viewerWork !== null && !this.viewerUsesLiveShader()),
+          phaseOffset: 0.25,
+        })
+
+        // Gentle Theater Dim Vignette in 炫光大卡 mode (keeps live shader colorful & luminous, just subtly toned!)
+        Column()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: [
+              ['rgba(8, 10, 18, 0.16)', 0.0],
+              ['rgba(8, 10, 18, 0.11)', 0.48],
+              ['rgba(8, 10, 18, 0.24)', 1.0],
+            ],
+          })
+          .opacity(this.isTalentCardStage() ? 1 : 0)
+          .animation({ duration: 260, curve: Curve.EaseInOut })
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
+      .zIndex(0)
+
+      // Clean 2-Tab Workspace: 画廊 · 评论 (设置 enters via top-right gear icon as zIndex(35) full-bleed overlay!)
       HdsTabs({ controller: this.tabsController }) {
         // Tab 0: 画廊
         TabContent() {
           ParseView({
             works: $works,
             tags: this.tags,
-            compactGrid: this.preferences.galleryCompactGrid,
+            viewMode: this.preferences.galleryViewMode,
+            talentShuffleNonce: this.talentShuffleNonce,
+            hidePasteCapsule: this.preferences.hidePasteCapsule,
             parsing: this.parsing,
             statusMessage: this.parseStatusMsg,
             downloadingId: this.downloadingId,
@@ -2124,9 +2266,21 @@ struct Index {
             parseSuccessTick: this.parseSuccessTick,
             autoParseOnPaste: this.preferences.autoParseOnPaste,
             clipboardCheckTick: this.clipboardCheckTick,
+            isActiveTab: this.pageForeground &&
+              !this.roamVisible &&
+              !this.settingsVisible &&
+              this.viewerWork === null &&
+              !this.authorSheetVisible &&
+              this.currentTabIndex === TAB_GALLERY,
             gridScroller: this.parseGridScroller,
             onParseLinks: (raw: string, autoDl: boolean) => {
               void this.handleParseLinks(raw, autoDl);
+            },
+            onHydrateWork: (w: AwemeWork): AwemeWork => {
+              return this.storage.hydrateWorkDetail(w);
+            },
+            onRefreshWork: async (w: AwemeWork): Promise<AwemeWork | null> => {
+              return await this.handleRefreshWork(w);
             },
             onOpenViewer: (w: AwemeWork) => {
               this.openViewerForWork(w);
@@ -2159,7 +2313,9 @@ struct Index {
             onOpenTagManager: () => {
               this.openTagManager();
             },
-            onToggleCompactGrid: () => {
+            onCycleViewMode: () => {
+              const cur = this.preferences.galleryViewMode;
+              const nextMode: GalleryViewMode = cur === 'album' ? 'compact' : (cur === 'compact' ? 'card' : 'album');
               const next = new AppPreferences();
               next.downloadGalleryMusic = this.preferences.downloadGalleryMusic;
               next.includeCommentReplies = this.preferences.includeCommentReplies;
@@ -2174,11 +2330,22 @@ struct Index {
               next.paperGlow = this.preferences.paperGlow;
               next.galleryTheme = this.preferences.galleryTheme;
               next.motionStyle = this.preferences.motionStyle;
-              next.galleryCompactGrid = !this.preferences.galleryCompactGrid;
+              next.galleryCompactGrid = nextMode === 'compact';
+              next.galleryViewMode = nextMode;
               next.favoriteTagColors = this.preferences.favoriteTagColors.slice();
               next.hapticFeedback = this.preferences.hapticFeedback;
+              next.translucentCards = this.preferences.translucentCards;
+              next.hidePasteCapsule = this.preferences.hidePasteCapsule;
               this.preferences = next;
               this.storage.savePreferences(next);
+              if (nextMode === 'card') {
+                this.talentShuffleNonce += 1;
+              }
+              this.syncOverlaySystemBar();
+              const modeLabel = nextMode === 'card'
+                ? '炫光大卡 · 真随机发牌 & 冰水碎裂'
+                : (nextMode === 'compact' ? '已切换 · 3 列纯图模式' : '已切换 · 2 列画册模式');
+              this.showToast('info', modeLabel);
             },
             onOpenComments: (w: AwemeWork) => {
               this.openFullCommentsTabForAweme(w.awemeId);
@@ -2196,10 +2363,13 @@ struct Index {
               this.handleRemoveWorks(ids, delFiles);
             },
             onOpenSettings: () => {
-              this.switchToTab(TAB_SETTINGS);
+              this.openSettingsOverlay();
             },
             onShowToast: (kind: ToastKind, msg: string) => {
               this.showToast(kind, msg);
+            },
+            onRequestConfirm: (req: GlassConfirmRequest) => {
+              this.confirmRequest = req;
             },
           })
         }
@@ -2226,6 +2396,12 @@ struct Index {
             busySavingImages: this.commentBusyGallery,
             busySharing: this.busySharing,
             savedUpdateTick: this.gallerySaveTick,
+            isActiveTab: this.pageForeground &&
+              !this.roamVisible &&
+              !this.settingsVisible &&
+              this.viewerWork === null &&
+              !this.authorSheetVisible &&
+              this.currentTabIndex === TAB_COMMENTS,
             previewImage: $commentPreviewImage,
             listScroller: this.commentsListScroller,
             onTargetChange: (val: string) => {
@@ -2253,88 +2429,26 @@ struct Index {
           $r('sys.symbol.message'),
           $r('sys.symbol.message_fill')
         ))
-
-        // Tab 3: 设置 (Clean Grouped Settings + Storage & Tag Sub-Sheets)
-        TabContent() {
-          SettingsView({
-            accountStatus: this.accountStatus,
-            preferences: this.preferences,
-            checkingAccount: this.checkingAccount,
-            savedCookiePreview: this.savedCookiePreview,
-            uncachedWorkCount: this.countUncachedWorks(),
-            backgroundCaching: this.backgroundCaching,
-            storageSummary: this.storageSummary,
-            tagCount: this.tags.length,
-            scrollScroller: this.settingsScroller,
-            onApplyCookieString: (raw: string) => {
-              void this.handleApplyCookies(raw);
-            },
-            onCheckAccount: () => {
-              void this.refreshAccountStatus(true);
-            },
-            onClearCookies: () => {
-              this.storage.saveSavedCookies('');
-              this.storage.saveCachedAccountStatus(null);
-              this.savedCookiePreview = '';
-              this.bridge.clearCookies();
-              this.accountStatus = new AccountStatus();
-              this.showToast('success', '已清除保存的 Cookie');
-            },
-            onUpdatePrefs: (prefs: AppPreferences) => {
-              this.preferences = prefs;
-              this.storage.savePreferences(prefs);
-              this.syncPaperThemeStorage();
-            },
-            onThemeModeChange: (mode: ThemeMode) => {
-              this.applyThemeMode(mode);
-            },
-            onOpenStorageManager: () => {
-              this.historyRecords = this.storage.loadHistory(true);
-              this.refreshStorageSummary();
-              this.storageSheetOpen = true;
-            },
-            onOpenTagManager: () => {
-              this.openTagManager();
-            },
-            onClearCommentsCache: () => {
-              this.handleClearCommentsCache();
-            },
-            onClearWorkspaceCache: () => {
-              this.works = [];
-              this.storage.saveWorkspaceWorks([]);
-              this.refreshStorageSummary();
-              this.showToast('success', '已清空画廊工作台列表');
-            },
-            onClearSavedMarks: () => {
-              this.handleClearSavedMarks();
-            },
-            onCacheAllOffline: () => {
-              this.handleCacheAllOffline();
-            },
-            onShowToast: (kind: ToastKind, msg: string) => {
-              this.showToast(kind, msg);
-            },
-          })
-        }
-        .tabBar(this.buildBottomTabStyle(
-          '设置',
-          $r('sys.symbol.gearshape'),
-          $r('sys.symbol.gearshape_fill')
-        ))
       }
       .width('100%')
       .height('100%')
       .scale({ x: this.splashExiting ? 1 : 0.988, y: this.splashExiting ? 1 : 0.988 })
+      .opacity(this.settingsVisible || this.authorSheetVisible || this.viewerUsesLiveShader() ? 0 : 1)
+      .hitTestBehavior(
+        this.settingsVisible || this.authorSheetVisible || this.viewerUsesLiveShader()
+          ? HitTestMode.None
+          : HitTestMode.Default
+      )
       .vertical(false)
       .barPosition(BarPosition.End)
       .barOverlap(true)
-      .scrollable(true)
+      .scrollable(this.preferences.galleryViewMode !== 'card')
       .animationDuration(240)
       .barFloatingStyle({
         barBottomMargin: this.bottomSafeHeight > 0 ? this.bottomSafeHeight : 16,
         adaptToHandedness: true,
         gradientMask: {
-          maskColor: this.isDarkMode ? '#99000000' : themeDockMask(this.paperTheme),
+          maskColor: '#00000000',
           maskHeight: (this.bottomSafeHeight > 0 ? this.bottomSafeHeight : 16) + 74,
         },
         systemMaterialEffect: {
@@ -2344,14 +2458,14 @@ struct Index {
       })
       .zIndex(1)
       .onSelected((idx: number) => {
+        if (idx !== this.currentTabIndex) {
+          HapticHelper.tick();
+        }
         this.currentTabIndex = idx;
         this.syncOverlaySystemBar();
       })
       .onChange((idx: number) => {
         this.currentTabIndex = idx;
-        if (idx === TAB_SETTINGS) {
-          this.refreshStorageSummary();
-        }
         this.syncOverlaySystemBar();
         hilog.info(0x0000, 'DouyinTabs', 'Tab switched to index=%{public}d', idx);
       })
@@ -2442,7 +2556,90 @@ struct Index {
         }
         .width('100%')
         .height('100%')
+        .opacity(this.authorSheetVisible || this.viewerUsesLiveShader() ? 0 : 1)
+        .hitTestBehavior(this.authorSheetVisible || this.viewerUsesLiveShader() ? HitTestMode.None : HitTestMode.Default)
         .zIndex(30)
+        .transition(springSheetSlideUpTransition(this.motionStyle))
+      }
+
+      // Full-Bleed Settings Overlay (entered from Gallery top-right gear icon; shares root 60fps live GPU shader!)
+      if (this.settingsVisible) {
+        Column() {
+          SettingsView({
+            accountStatus: this.accountStatus,
+            preferences: this.preferences,
+            checkingAccount: this.checkingAccount,
+            savedCookiePreview: this.savedCookiePreview,
+            uncachedWorkCount: this.countUncachedWorks(),
+            backgroundCaching: this.backgroundCaching,
+            storageSummary: this.storageSummary,
+            tagCount: this.tags.length,
+            isActiveTab: this.pageForeground &&
+              this.settingsVisible &&
+              this.viewerWork === null &&
+              !this.authorSheetVisible &&
+              !this.storageSheetOpen &&
+              !this.tagSheetOpen,
+            scrollScroller: this.settingsScroller,
+            onClose: () => {
+              this.closeSettingsOverlay();
+            },
+            onApplyCookieString: (raw: string) => {
+              void this.handleApplyCookies(raw);
+            },
+            onCheckAccount: () => {
+              void this.refreshAccountStatus(true);
+            },
+            onClearCookies: () => {
+              this.storage.saveSavedCookies('');
+              this.storage.saveCachedAccountStatus(null);
+              this.savedCookiePreview = '';
+              this.bridge.clearCookies();
+              this.accountStatus = new AccountStatus();
+              this.showToast('success', '已清除保存的 Cookie');
+            },
+            onUpdatePrefs: (prefs: AppPreferences) => {
+              this.preferences = prefs;
+              this.storage.savePreferences(prefs);
+              this.syncPaperThemeStorage();
+            },
+            onThemeModeChange: (mode: ThemeMode) => {
+              this.applyThemeMode(mode);
+            },
+            onOpenStorageManager: () => {
+              this.historyRecords = this.storage.loadHistory(true);
+              this.refreshStorageSummary();
+              this.storageSheetOpen = true;
+            },
+            onOpenTagManager: () => {
+              this.openTagManager();
+            },
+            onClearCommentsCache: () => {
+              this.handleClearCommentsCache();
+            },
+            onClearWorkspaceCache: () => {
+              this.works = [];
+              this.storage.saveWorkspaceWorks([]);
+              this.refreshStorageSummary();
+              this.showToast('success', '已清空画廊工作台列表');
+            },
+            onClearSavedMarks: () => {
+              this.handleClearSavedMarks();
+            },
+            onCacheAllOffline: () => {
+              this.handleCacheAllOffline();
+            },
+            onShowToast: (kind: ToastKind, msg: string) => {
+              this.showToast(kind, msg);
+            },
+            onRequestConfirm: (req: GlassConfirmRequest) => {
+              this.confirmRequest = req;
+            },
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .zIndex(35)
         .transition(springSheetSlideUpTransition(this.motionStyle))
       }
 
@@ -2482,6 +2679,8 @@ struct Index {
         }
         .width('100%')
         .height('100%')
+        .opacity(this.viewerUsesLiveShader() ? 0 : 1)
+        .hitTestBehavior(this.viewerUsesLiveShader() ? HitTestMode.None : HitTestMode.Default)
         .zIndex(40)
         .transition(springSheetSlideUpTransition(this.motionStyle))
       }
@@ -2575,59 +2774,33 @@ struct Index {
         .transition(springModalTransition(this.motionStyle))
       }
 
-      // Adaptive Liquid Glass Toast Banner (high contrast on Light / Paper / Dark / Roam)
-      if (this.toastText.length > 0) {
-        Row({ space: 8 }) {
-          SymbolGlyph(
-            this.toastKind === 'success'
-              ? $r('sys.symbol.checkmark_circle_fill')
-              : (this.toastKind === 'error'
-                ? $r('sys.symbol.xmark_circle_fill')
-                : $r('sys.symbol.exclamationmark_triangle_fill'))
-          )
-            .fontSize(16)
-            .fontColor([
-              this.toastKind === 'success'
-                ? (this.isDarkMode || this.roamVisible ? '#34D399' : '#059669')
-                : (this.toastKind === 'error'
-                  ? (this.isDarkMode || this.roamVisible ? '#F87171' : '#DC2626')
-                  : (this.toastKind === 'warning'
-                    ? (this.isDarkMode || this.roamVisible ? '#FBBF24' : '#D97706')
-                    : (this.isDarkMode || this.roamVisible ? '#60A5FA' : '#0A59F7')))
-            ])
-
-          Text(this.toastText)
-            .fontSize(12.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(
-              this.isDarkMode || this.roamVisible
-                ? Color.White
-                : themeTextPrimary(this.paperTheme)
-            )
-            .layoutWeight(1)
-            .maxLines(3)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-        .borderRadius(18)
-        .border({
-          width: 0.75,
-          color: this.isDarkMode || this.roamVisible
-            ? 'rgba(255,255,255,0.18)'
-            : 'rgba(255,255,255,0.82)',
+      // Native Spring LiquidGlass Confirm Modal (replaces jarring system AlertDialogs!)
+      if (this.confirmRequest !== null) {
+        GlassConfirmModal({
+          request: this.confirmRequest,
+          onDismiss: () => {
+            this.confirmRequest = null;
+          },
         })
-        .systemMaterial(
-          this.isDarkMode || this.roamVisible
-            ? glassToastSurface(this.toastKind)
-            : glassFloatingCapsule(false, this.paperTheme, false)
-        )
-        .margin({ top: this.topSafeHeight + 8, left: 16, right: 16 })
-        .zIndex(100)
-        .transition(springToastTransition(this.motionStyle))
-        .onClick(() => {
-          this.toastText = '';
-        })
+          .zIndex(110)
       }
+
+      // Global Hardware Frosted Spring Toast Overlay (HitTestMode.None pass-through + 4s Undo capsule!)
+      GlassToasterOverlay({
+        triggerSeq: this.toastSeq,
+        message: this.toastText,
+        kind: this.toastKind,
+        actionLabel: this.toastActionLabel,
+        forceDarkSurface: this.roamVisible,
+        onActionTap: () => {
+          const cb = this.toastActionCb;
+          this.toastActionCb = null;
+          if (cb !== null) {
+            cb();
+          }
+        },
+      })
+        .zIndex(120)
 
       // Seamless, Ultra-Fast Launch Handoff (zero ugly ring, exact icon parity, 180ms optical dissolve)
       if (this.splashVisible) {
@@ -2679,7 +2852,7 @@ struct Index {
     .backgroundColor(
       this.roamVisible
         ? '#000000'
-        : themeBaseBg(this.paperTheme)
+        : themeBaseBg(this.paperTheme, this.galleryThemeId, this.isDarkMode)
     )
   }
 }

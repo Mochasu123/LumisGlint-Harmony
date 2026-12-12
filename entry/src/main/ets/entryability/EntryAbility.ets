@@ -19,17 +19,19 @@ import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { systemShare } from '@kit.ShareKit';
 import { StorageService } from '../service/StorageService';
+import { HapticHelper } from '../utils/HapticHelper';
+import { themeHeaderIsDark } from '../utils/ThemeAndSpring';
 
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
 
-  private loadSavedThemePrefs(): [string, string, string] {
+  private loadSavedThemePrefs(): [string, string, string, boolean, boolean] {
     try {
       const target = `${this.context.filesDir}/app_prefs.json`;
       if (!fs.accessSync(target)) {
-        return ['system', 'sky', 'bouncy'];
+        return ['system', 'sky', 'bouncy', false, true];
       }
       const raw = fs.readTextSync(target);
       const obj = JSON.parse(raw) as Record<string, Object>;
@@ -51,11 +53,13 @@ export default class EntryAbility extends UIAbility {
       }
       const motionRaw = typeof obj['motionStyle'] === 'string' ? (obj['motionStyle'] as string) : 'bouncy';
       const motionStyle = motionRaw === 'linear' ? 'linear' : 'bouncy';
-      return [mode, galleryTheme, motionStyle];
+      const translucentCards = obj['translucentCards'] === true;
+      const hapticFeedback = obj['hapticFeedback'] !== false;
+      return [mode, galleryTheme, motionStyle, translucentCards, hapticFeedback];
     } catch {
       // default to system
     }
-    return ['system', 'sky', 'bouncy'];
+    return ['system', 'sky', 'bouncy', false, true];
   }
 
   private applyAppColorMode(themeMode: string): void {
@@ -78,15 +82,17 @@ export default class EntryAbility extends UIAbility {
     const prefTheme = AppStorage.get<string>('galleryThemePref') ?? 'sky';
     const hasAmbient = prefTheme !== 'sky';
     AppStorage.setOrCreate('paperGlowPref', hasAmbient);
-    AppStorage.setOrCreate('paperThemeActive', !isDark && hasAmbient);
-    AppStorage.setOrCreate('galleryThemeId', isDark ? 'sky' : prefTheme);
+    AppStorage.setOrCreate('paperThemeActive', hasAmbient);
+    // Keep chosen living-shader theme active in BOTH Light and Dark modes!
+    AppStorage.setOrCreate('galleryThemeId', prefTheme);
     if (this.mainWindow) {
       try {
+        const useWhiteHeader = isDark || themeHeaderIsDark(prefTheme, isDark);
         void this.mainWindow.setWindowSystemBarProperties({
           statusBarColor: '#00000000',
-          statusBarContentColor: isDark ? '#FFFFFF' : (hasAmbient ? '#24201C' : '#111827'),
+          statusBarContentColor: useWhiteHeader ? '#FFFFFF' : '#1A130D',
           navigationBarColor: '#00000000',
-          navigationBarContentColor: isDark ? '#FFFFFF' : (hasAmbient ? '#24201C' : '#111827'),
+          navigationBarContentColor: isDark ? '#FFFFFF' : '#111827',
         });
       } catch {
         // ignore if window already destroyed
@@ -164,6 +170,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('galleryThemePref', saved[1]);
     AppStorage.setOrCreate('paperGlowPref', saved[1] !== 'sky');
     AppStorage.setOrCreate('motionStyle', saved[2]);
+    AppStorage.setOrCreate('translucentCards', saved[3]);
+    HapticHelper.enabled = saved[4];
     this.applyAppColorMode(saved[0]);
     this.syncThemeFromColorMode(this.context.config?.colorMode);
     this.handleIncomingShareWant(want);
